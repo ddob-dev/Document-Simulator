@@ -338,7 +338,7 @@ For 50 PDFs: **~10–20 min** (CPU) or **~1–2 min** (GPU).
 
 ## > License
 
-[MIT](LICENSE) © 2026 SmartDoc Team
+[MIT](LICENSE) © 2026 Amungos831
 
 ---
 
