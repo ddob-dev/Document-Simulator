@@ -198,7 +198,7 @@ Each processed document gets a **JSON record** in `processed/` or `review/`:
 
 ---
 
-## ⚙️ Configuration
+## > Configuration
 
 All settings in `config/config.yaml`; override via **environment variables** in `.env`:
 
