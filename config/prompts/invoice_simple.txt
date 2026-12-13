@@ -1,0 +1,31 @@
+Extract data from the invoice text and return JSON with the following fields:
+
+{
+  "invoice_number": "string",
+  "invoice_date": "YYYY-MM-DD",
+  "due_date": "YYYY-MM-DD or null",
+  "vendor_name": "string",
+  "vendor_vat_id": "string or null",
+  "customer_name": "string or null",
+  "amount_net": number,
+  "amount_vat": number,
+  "amount_gross": number,
+  "vat_rate": number or null,
+  "currency": "string (default EUR)",
+  "lines": [
+    {"description": "string", "quantity": number, "unit_price": number, "total": number}
+  ],
+  "reference": "string or null"
+}
+
+Rules:
+- Missing fields → null
+- Amounts as numbers with a dot as decimal separator
+- Dates in ISO format (YYYY-MM-DD)
+
+TEXT:
+---
+{invoice_text}
+---
+
+Return ONLY JSON, without markdown tags. JSON:

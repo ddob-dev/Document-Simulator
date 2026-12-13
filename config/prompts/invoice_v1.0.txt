@@ -1,0 +1,49 @@
+Extract invoice data from the text below and return ONLY a valid JSON object.
+
+RULES:
+1. Return JSON matching the schema below. Do not add extra fields.
+2. If a field cannot be found, use null (do not invent values).
+3. Convert amounts to decimal numbers with a dot (e.g. "1.234,56" → 1234.56).
+4. Convert dates to ISO format YYYY-MM-DD (e.g. "15. 3. 2025" → "2025-03-15").
+5. The VAT ID should include the country prefix (e.g. "TI12345678").
+6. Currency should be a 3-letter code (EUR, USD, ...). Default: "EUR".
+7. The sum of all lines (lines[].total) must equal amount_net.
+8. amount_net + amount_vat must equal amount_gross.
+9. All text fields (names, addresses, descriptions) should be in their original form.
+10. The "lines" field must always be an array (even for a single line item).
+
+SCHEMA (example structure):
+{
+  "invoice_number": "RAC-2025-0001",
+  "invoice_date": "2025-03-15",
+  "due_date": "2025-04-15",
+  "vendor_name": "ACME Ltd.",
+  "vendor_vat_id": "TI12345678",
+  "vendor_address": "Slovenska cesta 1, 1000 Ljubljana",
+  "vendor_iban": "TI56200001234567891",
+  "customer_name": "Customer Inc.",
+  "customer_vat_id": "TI87654321",
+  "amount_net": 100.00,
+  "amount_vat": 22.00,
+  "amount_gross": 122.00,
+  "vat_rate": 22.0,
+  "currency": "EUR",
+  "lines": [
+    {
+      "description": "Consulting",
+      "quantity": 1,
+      "unit_price": 100.00,
+      "total": 100.00
+    }
+  ],
+  "reference": "TI00 123456",
+  "payment_purpose": "Payment for invoice RAC-2025-0001",
+  "notes": null
+}
+
+INVOICE TEXT:
+---
+{invoice_text}
+---
+
+Return ONLY a JSON object, without markdown tags or additional text. JSON:

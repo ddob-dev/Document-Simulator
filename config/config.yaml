@@ -1,0 +1,43 @@
+# SmartDoc – global configuration (M3: all sections prepared)
+# Values here can be overridden with environment variables SMARTDOC_*.
+
+ollama:
+  base_url: "http://localhost:11434"
+  model: "qwen2.5:7b"
+  temperature: 0.0
+  timeout_s: 120
+  num_ctx: 8192
+  prompt_path: "config/prompts/invoice_v1.0.txt"
+  fallback_prompt_path: "config/prompts/invoice_simple.txt"
+  min_text_chars: 50
+
+ocr:
+  tesseract_cmd: null           # null → look for it in PATH
+  languages: "slv+eng"
+  dpi: 300
+  psm: 6
+
+pdf:
+  min_text_chars_for_digital: 100
+
+validation:
+  confidence_threshold_review: 0.7
+  amount_tolerance: 0.01
+
+export:
+  excel_dir: "output"
+  csv_dir: "output"
+  csv_delimiter: ";"
+  csv_encoding: "utf-8-sig"
+
+logging:
+  level: "INFO"
+  file: "logs/smartdoc.log"
+  rotation_mb: 10
+  retention_days: 30
+
+simulator:
+  default_count: 50
+  default_seed: 42
+  fonts_dir: "config/fonts"
+  templates: ["A", "B", "C"]
