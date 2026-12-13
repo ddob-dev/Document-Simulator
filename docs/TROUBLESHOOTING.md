@@ -1,4 +1,4 @@
-# Troubleshooting – SmartDoc v1.0
+# Troubleshooting – Smart Document Simulator v1.0
 
 Step-by-step. If it doesn't help, send the output of `invoicebot doctor` and the last lines of `logs/smartdoc.log`.
 
