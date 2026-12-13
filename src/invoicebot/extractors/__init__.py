@@ -1,0 +1,37 @@
+"""Extractors for PDF text, OCR and LLM-based extraction."""
+
+from .llm_extractor import (
+    LLMExtractionError,
+    LLMResult,
+    OllamaUnavailableError,
+    extract_invoice,
+    has_model,
+    is_ollama_available,
+)
+from .ocr import OCRError, OCRResult, extract_text as extract_text_ocr
+from .pdf_text import (
+    PDFExtractionError,
+    PDFTextResult,
+    extract_text as extract_text_pdf,
+)
+
+extract_text = extract_text_pdf  # default digital extraction
+
+__all__ = [
+    # digital PDF
+    "extract_text",
+    "extract_text_pdf",
+    "PDFTextResult",
+    "PDFExtractionError",
+    # OCR
+    "extract_text_ocr",
+    "OCRResult",
+    "OCRError",
+    # LLM
+    "extract_invoice",
+    "LLMResult",
+    "LLMExtractionError",
+    "OllamaUnavailableError",
+    "is_ollama_available",
+    "has_model",
+]

@@ -1,0 +1,1297 @@
+"""invoicebot CLI – M7 (validation + review workflow)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+import typer
+from loguru import logger
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
+
+from invoicebot import __version__
+from invoicebot.config import get_config
+from invoicebot.exporters import export_to_csv, export_to_excel
+from invoicebot.extractors import (
+    LLMExtractionError,
+    OllamaUnavailableError,
+    OCRError,
+    PDFExtractionError,
+    create_llm,
+    extract_invoice,
+    extract_text_ocr,
+    extract_text_pdf,
+    has_model,
+    is_ollama_available,
+    warm_up_llm,
+)
+from invoicebot.extractors.ocr import is_poppler_available, is_tesseract_available
+from invoicebot.logging import setup_logging
+from invoicebot.simulator import generate
+from invoicebot.simulator.fonts import find_fonts
+from invoicebot.utils import (
+    CRITICAL_FIELDS,
+    aggregate_accuracy,
+    compare_invoice,
+    critical_accuracy,
+    doc_id_from_path,
+    ensure_dir,
+    overall_accuracy,
+)
+from invoicebot.validators import validate_invoice
+
+app = typer.Typer(
+    name="invoicebot",
+    help="SmartDoc – local AI assistant for invoice processing.",
+    no_args_is_help=True,
+)
+review_app = typer.Typer(help="Review documents flagged for manual inspection.")
+app.add_typer(review_app, name="review")
+
+console = Console()
+
+
+# ---------------------------------------------------------------------- helpers
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        console.print(f"invoicebot v{__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _root(
+    version: bool = typer.Option(
+        False, "--version", "-V",
+        callback=_version_callback, is_eager=True,
+        help="Show version and exit.",
+    ),
+) -> None:
+    """SmartDoc – invoice processing assistant."""
+
+
+def _bootstrap() -> None:
+    cfg = get_config()
+    setup_logging(cfg)
+
+
+def _line(label: str, ok: bool, detail: str = "") -> None:
+    mark = "[green]✓[/green]" if ok else "[red]✗[/red]"
+    console.print(f"  {mark} {label:<30} [dim]{detail}[/dim]")
+
+
+def _stub(name: str, milestone: str) -> None:
+    console.print(
+        Panel.fit(
+            f"[yellow]{name}[/yellow] will be available in [bold]{milestone}[/bold].",
+            title="🚧 Not implemented yet",
+            style="yellow",
+        )
+    )
+    raise typer.Exit(code=1)
+
+
+def _find_record(doc_id: str) -> tuple[dict, Path]:
+    """Locate a record by doc_id across processed/, review/, rejected/."""
+    for folder in ("processed", "review", "rejected"):
+        p = Path(folder) / f"{doc_id}.json"
+        if p.exists():
+            return json.loads(p.read_text(encoding="utf-8")), p
+    raise FileNotFoundError(f"Record not found: {doc_id}")
+
+
+def _write_payload(target_dir: Path, doc_id: str, payload: dict) -> Path:
+    ensure_dir(target_dir)
+    out = target_dir / f"{doc_id}.json"
+    out.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    return out
+
+
+def _remove_stale(old_dir: Path, doc_id: str) -> None:
+    """Remove old JSON/PDF from the other directory after re-routing."""
+    old_json = old_dir / f"{doc_id}.json"
+    if old_json.exists():
+        old_json.unlink()
+    if old_dir.name == "review":
+        old_pdf = old_dir / f"{doc_id}.pdf"
+        if old_pdf.exists():
+            old_pdf.unlink()
+
+
+# ---------------------------------------------------------------------- simulate
+
+
+@app.command()
+def simulate(
+    count: int = typer.Option(50, "--count", "-n", help="Number of invoices to generate."),
+    out: Path = typer.Option(Path("simulated"), "--out", "-o", help="Output directory."),
+    seed: int = typer.Option(42, "--seed", "-s", help="Random seed (deterministic)."),
+    with_scans: bool = typer.Option(False, "--with-scans", help="Also generate scanned PDFs."),
+    template: str = typer.Option("mixed", "--template", "-t", help="A, B, C or 'mixed'."),
+) -> None:
+    """Generate synthetic invoice PDFs + ground-truth JSON."""
+    _bootstrap()
+    if count < 1:
+        console.print("[red]✗ --count must be >= 1[/red]")
+        raise typer.Exit(code=2)
+    if template != "mixed" and template not in {"A", "B", "C"}:
+        console.print("[red]✗ --template must be A, B, C or 'mixed'[/red]")
+        raise typer.Exit(code=2)
+
+    with console.status(f"[cyan]Generating {count} invoices…[/cyan]"):
+        manifest = generate(count=count, out_dir=out, seed=seed,
+                            with_scans=with_scans, template=template)
+    logger.info("Simulator generated {} invoices into {}", count, out)
+
+    t = Table(title=f"✅ Generated {manifest['count']} invoices")
+    t.add_column("Info", style="cyan")
+    t.add_column("Value")
+    t.add_row("Output dir",   str(out.resolve()))
+    t.add_row("Seed",         str(seed))
+    t.add_row("Template",     template)
+    t.add_row("With scans",   "yes" if with_scans else "no")
+    t.add_row("PDFs",         str(out / "pdf"))
+    t.add_row("Ground truth", str(out / "ground_truth"))
+    if with_scans:
+        t.add_row("Scanned PDFs", str(out / "pdf_scanned"))
+    t.add_row("Manifest",     str(out / "manifest.json"))
+    console.print(t)
+
+
+# ---------------------------------------------------------------------- process
+
+
+@app.command()
+def process(
+    path: Path = typer.Argument(Path("inbox"), help="Folder with PDF invoices."),
+    force: bool = typer.Option(False, "--force", help="Reprocess already-processed files."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Only list what would be processed."),
+    min_chars: int | None = typer.Option(
+        None, "--min-chars", help="Min chars to classify PDF as digital.",
+    ),
+    no_ocr: bool = typer.Option(False, "--no-ocr", help="Disable OCR fallback."),
+    no_llm: bool = typer.Option(False, "--no-llm", help="Skip LLM extraction."),
+    limit: int | None = typer.Option(None, "--limit", "-L", help="Process only first N."),
+    ocr_dpi: int | None = typer.Option(None, "--ocr-dpi"),
+    ocr_lang: str | None = typer.Option(None, "--ocr-lang"),
+    review_threshold: float | None = typer.Option(
+        None, "--review-threshold",
+        help="Confidence below which documents go to review/ (default 0.7).",
+    ),
+) -> None:
+    """Process PDFs: text → OCR → LLM → validate → processed/ or review/ (M7)."""
+    _bootstrap()
+    cfg = get_config()
+
+    threshold = min_chars if min_chars is not None else cfg.pdf.min_text_chars_for_digital
+    dpi = ocr_dpi if ocr_dpi is not None else cfg.ocr.dpi
+    lang = ocr_lang if ocr_lang is not None else cfg.ocr.languages
+    tess_cmd = cfg.ocr.tesseract_cmd
+    review_thr = (
+        review_threshold if review_threshold is not None
+        else cfg.validation.confidence_threshold_review
+    )
+
+    shared_llm = None
+    warmup_ms = 0
+
+    if not no_llm:
+        if not is_ollama_available(cfg.ollama.base_url):
+            console.print(
+                Panel.fit(
+                    f"[red]Ollama not reachable at {cfg.ollama.base_url}[/red]\n\n"
+                    f"  Start it: [cyan]ollama serve[/cyan]\n"
+                    f"  Pull model: [cyan]ollama pull {cfg.ollama.model}[/cyan]\n\n"
+                    f"Or run with [cyan]--no-llm[/cyan] to skip LLM extraction.",
+                    title="⚠️  Ollama required",
+                    style="red",
+                )
+            )
+            raise typer.Exit(code=3)
+
+        if not has_model(cfg.ollama.model, cfg.ollama.base_url):
+            console.print(
+                f"[yellow]⚠ Model {cfg.ollama.model} not found in Ollama.[/yellow]\n"
+                f"  Run: [cyan]ollama pull {cfg.ollama.model}[/cyan]"
+            )
+
+        # v1.1 / A': single LLM instance with extended keep_alive,
+        # pre-warmed so the first document isn't penalised.
+        shared_llm = create_llm(
+            base_url=cfg.ollama.base_url,
+            model=cfg.ollama.model,
+            temperature=cfg.ollama.temperature,
+            num_ctx=cfg.ollama.num_ctx,
+            timeout_s=cfg.ollama.timeout_s,
+        )
+        with console.status("[cyan]Warming up LLM model…[/cyan]"):
+            warmup_ms = warm_up_llm(shared_llm)
+        if warmup_ms > 0:
+            logger.info("LLM warmed up in {} ms", warmup_ms)
+
+    if not path.exists():
+        console.print(f"[red]✗ Folder not found: {path}[/red]")
+        raise typer.Exit(code=2)
+
+    pdfs = sorted(p for p in path.iterdir() if p.suffix.lower() == ".pdf" and p.is_file())
+    if limit is not None and limit > 0:
+        pdfs = pdfs[:limit]
+
+    if not pdfs:
+        console.print(f"[yellow]No PDF files found in {path}[/yellow]")
+        return
+
+    processed_dir = Path("processed")
+    review_dir = Path("review")
+    rejected_dir = Path("rejected")
+
+    # ---------------------------------------------------------- dry-run
+    if dry_run:
+        t = Table(title=f"🔍 Dry run – {len(pdfs)} PDF(s)")
+        t.add_column("#", justify="right", style="dim")
+        t.add_column("File")
+        t.add_column("Size", justify="right", style="dim")
+        t.add_column("Status", style="dim")
+        for i, pdf in enumerate(pdfs, 1):
+            did = doc_id_from_path(pdf)
+            done = (
+                (processed_dir / f"{did}.json").exists()
+                or (review_dir / f"{did}.json").exists()
+            )
+            status = "skip (already done)" if done and not force else "process"
+            t.add_row(str(i), pdf.name, f"{pdf.stat().st_size // 1024} KB", status)
+        console.print(t)
+        return
+
+    ensure_dir(processed_dir)
+    ensure_dir(review_dir)
+    ensure_dir(rejected_dir)
+
+    stats = {
+        "digital": 0, "ocr": 0, "needs_ocr": 0,
+        "llm_ok": 0, "llm_fail": 0,
+        "validated": 0, "review": 0,
+        "skipped": 0, "errors": 0,
+        "warmup_ms": warmup_ms,
+    }
+    rows: list[dict] = []
+
+    with console.status(f"[cyan]Processing {len(pdfs)} PDF(s)…[/cyan]") as status:
+        for i, pdf in enumerate(pdfs, 1):
+            status.update(f"[cyan]{i}/{len(pdfs)}: {pdf.name}[/cyan]")
+            doc_id = doc_id_from_path(pdf)
+            p_path = processed_dir / f"{doc_id}.json"
+            r_path = review_dir / f"{doc_id}.json"
+
+            if (p_path.exists() or r_path.exists()) and not force:
+                stats["skipped"] += 1
+                rows.append({"name": pdf.name, "method": "skipped",
+                             "llm": "–", "validation": "–",
+                             "invoice_number": "–", "gross": "–",
+                             "confidence": None})
+                continue
+
+            # ---------- Step 1: text extraction
+            try:
+                text_result = extract_text_pdf(pdf, min_chars=threshold)
+            except (PDFExtractionError, FileNotFoundError) as exc:
+                logger.error("PDF extraction failed for {}: {}", pdf.name, exc)
+                _save_rejected(rejected_dir, doc_id, pdf, str(exc))
+                stats["errors"] += 1
+                rows.append({"name": pdf.name, "method": "error",
+                             "llm": "–", "validation": "–",
+                             "invoice_number": "–", "gross": "–",
+                             "confidence": None})
+                continue
+
+            text = text_result.text
+            method = text_result.method
+            char_count = text_result.char_count
+            page_count = text_result.page_count
+            ocr_meta: dict = {}
+
+            # ---------- Step 2: OCR fallback
+            if method == "needs_ocr" and not no_ocr:
+                status.update(f"[cyan]OCR {i}/{len(pdfs)}: {pdf.name}[/cyan]")
+                try:
+                    ocr_result = extract_text_ocr(
+                        pdf, tesseract_cmd=tess_cmd, lang=lang,
+                        dpi=dpi, psm=cfg.ocr.psm,
+                    )
+                    text = ocr_result.text
+                    method = "ocr"
+                    char_count = ocr_result.char_count
+                    page_count = ocr_result.page_count
+                    ocr_meta = {
+                        "ocr_dpi": ocr_result.dpi,
+                        "ocr_lang": ocr_result.lang,
+                        "ocr_avg_confidence": round(ocr_result.avg_confidence, 2),
+                        "ocr_page_confidences": [
+                            round(c, 2) for c in ocr_result.page_confidences
+                        ],
+                    }
+                except OCRError as exc:
+                    logger.warning("OCR failed for {}: {}", pdf.name, exc)
+                    ocr_meta = {"ocr_error": str(exc)}
+
+            # ---------- Step 3: LLM extraction
+            invoice_payload: dict | None = None
+            llm_meta: dict | None = None
+            validation_meta: dict | None = None
+            llm_status = "–"
+            llm_error: str | None = None
+            target_dir = processed_dir
+            stage = "text_extracted"
+
+            if not no_llm and char_count >= cfg.ollama.min_text_chars:
+                status.update(f"[cyan]LLM {i}/{len(pdfs)}: {pdf.name}[/cyan]")
+                try:
+                    llm_result = extract_invoice(
+                        text,
+                        base_url=cfg.ollama.base_url,
+                        model=cfg.ollama.model,
+                        temperature=cfg.ollama.temperature,
+                        num_ctx=cfg.ollama.num_ctx,
+                        timeout_s=cfg.ollama.timeout_s,
+                        prompt_path=cfg.ollama.prompt_path,
+                        fallback_prompt_path=cfg.ollama.fallback_prompt_path,
+                        min_text_chars=cfg.ollama.min_text_chars,
+                        llm=shared_llm,   # v1.1 / A': reuse warm model
+                    )
+                    invoice_obj = llm_result.invoice
+                    invoice_payload = invoice_obj.model_dump(mode="json")
+                    llm_meta = {
+                        "model": llm_result.model,
+                        "prompt_version": llm_result.prompt_version,
+                        "temperature": llm_result.temperature,
+                        "retries": llm_result.retries,
+                        "fallback_used": llm_result.fallback_used,
+                        "duration_ms": llm_result.duration_ms,
+                        "raw_response": llm_result.raw_response,
+                    }
+                    llm_status = "ok"
+                    stats["llm_ok"] += 1
+
+                    # ---------- Step 4: validation
+                    val = validate_invoice(
+                        invoice_obj,
+                        review_threshold=review_thr,
+                    )
+                    validation_meta = {
+                        "confidence": val.confidence,
+                        "warnings": val.warnings,
+                        "needs_review": val.needs_review,
+                        "critical_missing": val.critical_missing,
+                        "validated_at": datetime.now().isoformat(timespec="seconds"),
+                    }
+
+                    if val.needs_review:
+                        target_dir = review_dir
+                        stage = "needs_review"
+                        stats["review"] += 1
+                        # copy PDF for human review
+                        pdf_copy = review_dir / f"{doc_id}.pdf"
+                        if not pdf_copy.exists():
+                            shutil.copy2(pdf, pdf_copy)
+                        logger.info(
+                            "NEEDS REVIEW: {} ({}): conf={:.2f}, {} warning(s)",
+                            pdf.name, invoice_obj.invoice_number,
+                            val.confidence, len(val.warnings),
+                        )
+                    else:
+                        target_dir = processed_dir
+                        stage = "validated"
+                        stats["validated"] += 1
+                        logger.info(
+                            "VALIDATED: {} ({}): conf={:.2f}",
+                            pdf.name, invoice_obj.invoice_number, val.confidence,
+                        )
+
+                except OllamaUnavailableError as exc:
+                    logger.error("Ollama unavailable: {}", exc)
+                    llm_error = str(exc)
+                    llm_status = "no-ollama"
+                    stats["llm_fail"] += 1
+                except LLMExtractionError as exc:
+                    logger.warning("LLM failed for {}: {}", pdf.name, exc)
+                    llm_error = str(exc)
+                    llm_status = "fail"
+                    stats["llm_fail"] += 1
+            elif not no_llm:
+                llm_status = "too-short"
+                llm_error = f"text too short ({char_count} < {cfg.ollama.min_text_chars})"
+            else:
+                llm_status = "skipped"
+
+            # ---------- Step 5: build & write payload
+            payload = {
+                "stage": stage,
+                "method": method,
+                "doc_id": doc_id,
+                "source_path": str(pdf),
+                "extracted_at": datetime.now().isoformat(timespec="seconds"),
+                "page_count": page_count,
+                "char_count": char_count,
+                "ocr_required": method == "needs_ocr",
+                "text": text,
+                **ocr_meta,
+            }
+            if invoice_payload:
+                payload["invoice"] = invoice_payload
+            if llm_meta:
+                payload["llm"] = llm_meta
+            if validation_meta:
+                payload["validation"] = validation_meta
+            if llm_error:
+                payload["llm_error"] = llm_error
+
+            # Remove stale file from the *other* dir (re-routing)
+            other_dir = review_dir if target_dir == processed_dir else processed_dir
+            _remove_stale(other_dir, doc_id)
+
+            _write_payload(target_dir, doc_id, payload)
+
+            if method == "digital":
+                stats["digital"] += 1
+            elif method == "ocr":
+                stats["ocr"] += 1
+            else:
+                stats["needs_ocr"] += 1
+
+            rows.append({
+                "name": pdf.name, "method": method, "llm": llm_status,
+                "validation": "review" if stage == "needs_review"
+                              else ("ok" if stage == "validated" else "–"),
+                "invoice_number": invoice_payload.get("invoice_number") if invoice_payload else "–",
+                "gross": invoice_payload.get("amount_gross") if invoice_payload else "–",
+                "confidence": validation_meta["confidence"] if validation_meta else None,
+            })
+
+    _print_summary(rows, stats, len(pdfs))
+
+
+def _save_rejected(rejected_dir: Path, doc_id: str, pdf: Path, error: str) -> None:
+    payload = {
+        "stage": "rejected",
+        "doc_id": doc_id,
+        "source_path": str(pdf),
+        "error": error,
+        "failed_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    _write_payload(rejected_dir, doc_id, payload)
+
+
+def _print_summary(rows: list[dict], stats: dict, total: int) -> None:
+    t = Table(title=f"📄 Processed {total} PDF(s)")
+    t.add_column("File", style="white", overflow="fold")
+    t.add_column("Method")
+    t.add_column("LLM")
+    t.add_column("Validation")
+    t.add_column("Invoice#", style="cyan")
+    t.add_column("Gross", justify="right")
+    t.add_column("Conf.", justify="right")
+
+    for r in rows:
+        ms = {"digital": "green", "ocr": "cyan", "needs_ocr": "yellow",
+              "skipped": "dim", "error": "red"}.get(r["method"], "white")
+        ls = {"ok": "green", "fail": "red", "no-ollama": "red",
+              "too-short": "yellow", "skipped": "dim", "–": "dim"}.get(r["llm"], "white")
+        vs = {"ok": "green", "review": "yellow", "–": "dim"}.get(r["validation"], "white")
+        conf = r.get("confidence")
+        conf_s = f"{conf:.2f}" if conf is not None else "–"
+        t.add_row(
+            r["name"],
+            f"[{ms}]{r['method']}[/{ms}]",
+            f"[{ls}]{r['llm']}[/{ls}]",
+            f"[{vs}]{r['validation']}[/{vs}]",
+            str(r.get("invoice_number", "–")),
+            str(r.get("gross", "–")),
+            conf_s,
+        )
+    console.print(t)
+
+    summary = Table.grid(padding=(0, 2))
+    summary.add_column(style="cyan")
+    summary.add_column()
+    summary.add_row("Digital:",      f"[green]{stats['digital']}[/green]")
+    summary.add_row("OCR:",          f"[cyan]{stats['ocr']}[/cyan]")
+    summary.add_row("Needs OCR:",    f"[yellow]{stats['needs_ocr']}[/yellow]")
+    summary.add_row("LLM OK:",       f"[green]{stats['llm_ok']}[/green]")
+    summary.add_row("LLM failed:",   f"[red]{stats['llm_fail']}[/red]")
+    summary.add_row("Validated:",    f"[green]{stats['validated']}[/green]")
+    summary.add_row("Needs review:", f"[yellow]{stats['review']}[/yellow]")
+    summary.add_row("Skipped:",      f"[dim]{stats['skipped']}[/dim]")
+    summary.add_row("Errors:",       f"[red]{stats['errors']}[/red]")
+    if stats.get("warmup_ms", 0) > 0:
+        summary.add_row("LLM warm-up:", f"[dim]{stats['warmup_ms']} ms[/dim]")
+    console.print()
+    console.print(summary)
+
+    if stats["review"] > 0:
+        console.print(
+            f"\n[dim]ℹ {stats['review']} document(s) need review. "
+            f"Run: [cyan]invoicebot review list[/cyan][/dim]"
+        )
+
+
+# ---------------------------------------------------------------------- show
+
+
+@app.command()
+def show(doc_id: str = typer.Argument(..., help="Document ID (short hash)")) -> None:
+    """Pretty-print a record (searches processed/, review/, rejected/)."""
+    _bootstrap()
+    try:
+        data, path = _find_record(doc_id)
+    except FileNotFoundError:
+        console.print(f"[red]✗ Record not found: {doc_id}[/red]")
+        raise typer.Exit(code=2)
+
+    console.print(f"[dim]Location: {path}[/dim]")
+
+    invoice = data.get("invoice")
+    if not invoice:
+        console.print(
+            f"[yellow]No invoice extracted. Stage: {data.get('stage')}[/yellow]"
+        )
+        if data.get("llm_error"):
+            console.print(f"[dim]LLM error: {data['llm_error']}[/dim]")
+        return
+
+    t = Table(title=f"🧾 {invoice.get('invoice_number', '–')}")
+    t.add_column("Field", style="cyan")
+    t.add_column("Value")
+    for key in (
+        "invoice_number", "invoice_date", "due_date",
+        "vendor_name", "vendor_vat_id", "vendor_iban",
+        "customer_name", "amount_net", "amount_vat",
+        "amount_gross", "vat_rate", "currency", "reference",
+    ):
+        t.add_row(key, str(invoice.get(key, "–")))
+    console.print(t)
+
+    if invoice.get("lines"):
+        lt = Table(title="Line Items")
+        lt.add_column("#", justify="right", style="dim")
+        lt.add_column("Opis")
+        lt.add_column("Kol.", justify="right")
+        lt.add_column("Cena", justify="right")
+        lt.add_column("Skupaj", justify="right")
+        for i, line in enumerate(invoice["lines"], 1):
+            lt.add_row(
+                str(i), line.get("description", "–"),
+                str(line.get("quantity", "–")),
+                str(line.get("unit_price", "–")),
+                str(line.get("total", "–")),
+            )
+        console.print(lt)
+
+    val = data.get("validation")
+    if val:
+        vt = Table(title="Validation")
+        vt.add_column("Field", style="cyan")
+        vt.add_column("Value")
+        conf = val.get("confidence", 0)
+        conf_style = "green" if conf >= 0.7 else "yellow" if conf >= 0.5 else "red"
+        vt.add_row("confidence", f"[{conf_style}]{conf:.3f}[/{conf_style}]")
+        vt.add_row("needs_review", "[yellow]yes[/yellow]"
+                   if val.get("needs_review") else "[green]no[/green]")
+        if val.get("warnings"):
+            vt.add_row("warnings", "\n".join(f"• {w}" for w in val["warnings"]))
+        if val.get("critical_missing"):
+            vt.add_row("critical missing", ", ".join(val["critical_missing"]))
+        if val.get("manually_approved"):
+            vt.add_row("approved at", val.get("approved_at", "–"))
+        console.print(vt)
+
+    if data.get("llm"):
+        console.print(
+            f"\n[dim]Model: {data['llm']['model']} · "
+            f"Prompt: {data['llm']['prompt_version']} · "
+            f"{data['llm']['duration_ms']} ms · "
+            f"retries: {data['llm']['retries']}[/dim]"
+        )
+
+
+# ---------------------------------------------------------------------- review commands
+
+
+@review_app.command("list")
+def review_list() -> None:
+    """List documents awaiting manual review."""
+    _bootstrap()
+    review_dir = Path("review")
+    jsons = sorted(review_dir.glob("*.json")) if review_dir.exists() else []
+
+    if not jsons:
+        console.print("[dim]No documents in review.[/dim]")
+        return
+
+    t = Table(title=f"📋 {len(jsons)} document(s) awaiting review")
+    t.add_column("Doc ID", style="cyan")
+    t.add_column("Invoice#")
+    t.add_column("Vendor", overflow="fold")
+    t.add_column("Gross", justify="right")
+    t.add_column("Conf.", justify="right")
+    t.add_column("Warnings", justify="right")
+
+    for f in jsons:
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        inv = data.get("invoice", {}) or {}
+        val = data.get("validation", {}) or {}
+        conf = val.get("confidence", 0.0)
+        conf_style = "green" if conf >= 0.7 else "yellow" if conf >= 0.5 else "red"
+        t.add_row(
+            f.stem,
+            inv.get("invoice_number", "–"),
+            inv.get("vendor_name", "–"),
+            str(inv.get("amount_gross", "–")),
+            f"[{conf_style}]{conf:.2f}[/{conf_style}]",
+            str(len(val.get("warnings", []))),
+        )
+    console.print(t)
+    console.print(
+        "\n[dim]Use: [cyan]invoicebot review show <doc_id>[/cyan] · "
+        "[cyan]approve <doc_id>[/cyan] · [cyan]reject <doc_id>[/cyan][/dim]"
+    )
+
+
+@review_app.command("show")
+def review_show(doc_id: str = typer.Argument(..., help="Document ID")) -> None:
+    """Show details of a review-pending document."""
+    show(doc_id)
+
+
+@review_app.command("approve")
+def review_approve(doc_id: str = typer.Argument(..., help="Document ID")) -> None:
+    """Approve a review-pending document → move to processed/."""
+    _bootstrap()
+    review_dir = Path("review")
+    processed_dir = Path("processed")
+    r_json = review_dir / f"{doc_id}.json"
+    p_json = processed_dir / f"{doc_id}.json"
+
+    if not r_json.exists():
+        console.print(f"[red]✗ Not in review/: {doc_id}[/red]")
+        raise typer.Exit(code=2)
+    if p_json.exists():
+        console.print(f"[yellow]⚠ Already in processed/: {doc_id}[/yellow]")
+        raise typer.Exit(code=2)
+
+    data = json.loads(r_json.read_text(encoding="utf-8"))
+    data["stage"] = "approved"
+    val = data.setdefault("validation", {})
+    val["needs_review"] = False
+    val["manually_approved"] = True
+    val["approved_at"] = datetime.now().isoformat(timespec="seconds")
+
+    ensure_dir(processed_dir)
+    _write_payload(processed_dir, doc_id, data)
+    r_json.unlink()
+
+    # Move PDF if present
+    r_pdf = review_dir / f"{doc_id}.pdf"
+    if r_pdf.exists():
+        r_pdf.rename(processed_dir / f"{doc_id}.pdf")
+
+    console.print(f"[green]✓ Approved: {doc_id} → processed/[/green]")
+    logger.info("Review approved: {}", doc_id)
+
+
+@review_app.command("reject")
+def review_reject(
+    doc_id: str = typer.Argument(..., help="Document ID"),
+    reason: str = typer.Option("", "--reason", "-r", help="Optional reason."),
+) -> None:
+    """Reject a review-pending document → move to rejected/."""
+    _bootstrap()
+    review_dir = Path("review")
+    rejected_dir = Path("rejected")
+    r_json = review_dir / f"{doc_id}.json"
+
+    if not r_json.exists():
+        console.print(f"[red]✗ Not in review/: {doc_id}[/red]")
+        raise typer.Exit(code=2)
+
+    data = json.loads(r_json.read_text(encoding="utf-8"))
+    data["stage"] = "rejected_manually"
+    val = data.setdefault("validation", {})
+    val["rejected_at"] = datetime.now().isoformat(timespec="seconds")
+    if reason:
+        val["rejection_reason"] = reason
+
+    ensure_dir(rejected_dir)
+    _write_payload(rejected_dir, doc_id, data)
+    r_json.unlink()
+
+    r_pdf = review_dir / f"{doc_id}.pdf"
+    if r_pdf.exists():
+        r_pdf.rename(rejected_dir / f"{doc_id}.pdf")
+
+    console.print(f"[yellow]✓ Rejected: {doc_id} → rejected/[/yellow]")
+    logger.info("Review rejected: {} (reason: {})", doc_id, reason or "–")
+
+
+# ---------------------------------------------------------------------- export (stub)
+
+
+@app.command()
+def export(
+    fmt: str = typer.Option(
+        "both", "--format", "-f",
+        help="excel | csv | both",
+    ),
+    include_review: bool = typer.Option(
+        False, "--include-review",
+        help="Also include documents from review/.",
+    ),
+    out: Path | None = typer.Option(
+        None, "--out", "-o",
+        help="Output directory (default: from config).",
+    ),
+    name: str | None = typer.Option(
+        None, "--name", "-n",
+        help="Base filename without extension (default: racuni_<timestamp>).",
+    ),
+) -> None:
+    """Export processed records to Excel and/or CSV (M8)."""
+    _bootstrap()
+    cfg = get_config()
+
+    fmt = fmt.lower()
+    if fmt not in ("excel", "csv", "both"):
+        console.print(f"[red]✗ --format must be excel, csv or both, got: {fmt}[/red]")
+        raise typer.Exit(code=2)
+
+    # ---------------------------------------------------------- load records
+    folders = [Path("processed")]
+    if include_review:
+        folders.append(Path("review"))
+
+    records = _load_exportable_records(folders)
+
+    if not records:
+        console.print(
+            "[yellow]No records to export.[/yellow]\n"
+            "[dim]Run [cyan]invoicebot process <folder>[/cyan] first.[/dim]"
+        )
+        return
+
+    # ---------------------------------------------------------- determine output
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H%M")
+    base_name = name or f"racuni_{timestamp}"
+
+    excel_dir = out if out is not None else cfg.export.excel_dir
+    csv_dir = out if out is not None else cfg.export.csv_dir
+
+    results: list[tuple[str, Path, int]] = []
+
+    with console.status(f"[cyan]Exporting {len(records)} record(s)…[/cyan]"):
+        if fmt in ("excel", "both"):
+            try:
+                p = export_to_excel(records, Path(excel_dir) / f"{base_name}.xlsx")
+                results.append(("Excel", p, len(records)))
+            except Exception as exc:
+                logger.exception("Excel export failed")
+                console.print(f"[red]✗ Excel export failed: {exc}[/red]")
+
+        if fmt in ("csv", "both"):
+            try:
+                p = export_to_csv(
+                    records,
+                    Path(csv_dir) / f"{base_name}.csv",
+                    delimiter=cfg.export.csv_delimiter,
+                    encoding=cfg.export.csv_encoding,
+                )
+                results.append(("CSV", p, len(records)))
+            except Exception as exc:
+                logger.exception("CSV export failed")
+                console.print(f"[red]✗ CSV export failed: {exc}[/red]")
+
+    if not results:
+        raise typer.Exit(code=1)
+
+    # ---------------------------------------------------------- summary
+    t = Table(title=f"📤 Exported {len(records)} record(s)")
+    t.add_column("Format", style="cyan")
+    t.add_column("Path", overflow="fold")
+    t.add_column("Rows", justify="right", style="green")
+    for label, path, n in results:
+        t.add_row(label, str(path.resolve()), str(n))
+    console.print(t)
+
+    total_lines = sum(
+        len(r.get("invoice", {}).get("lines") or []) for r in records
+    )
+    console.print(
+        f"\n[dim]{len(records)} invoice(s), {total_lines} line item(s)[/dim]"
+    )
+
+
+def _load_exportable_records(folders: list[Path]) -> list[dict]:
+    """Read all valid invoice records from given folders, sorted by processed_at."""
+    records: list[dict] = []
+    skipped_no_invoice = 0
+    skipped_corrupt = 0
+
+    for folder in folders:
+        if not folder.exists():
+            continue
+        for f in sorted(folder.glob("*.json")):
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+            except Exception as exc:
+                logger.warning("Cannot read record {}: {}", f.name, exc)
+                skipped_corrupt += 1
+                continue
+            if not isinstance(data.get("invoice"), dict):
+                skipped_no_invoice += 1
+                continue
+            records.append(data)
+
+    # Stable sort by processed_at (extracted_at), fall back to doc_id
+    records.sort(
+        key=lambda r: (r.get("extracted_at", ""), r.get("doc_id", "")),
+    )
+
+    if skipped_no_invoice:
+        logger.info("Skipped {} record(s) without invoice", skipped_no_invoice)
+    if skipped_corrupt:
+        logger.warning("Skipped {} corrupt record(s)", skipped_corrupt)
+
+    return records
+
+# ---------------------------------------------------------------------- benchmark
+@app.command()
+def benchmark(
+    count: int = typer.Option(20, "--count", "-n", help="Number of invoices to benchmark."),
+    seed: int = typer.Option(42, "--seed", "-s", help="Random seed for simulator."),
+    threshold: float = typer.Option(
+        0.90, "--threshold", "-t",
+        help="Pass/fail threshold for critical fields (0.0–1.0).",
+    ),
+    out: Path = typer.Option(Path("benchmark"), "--out", "-o", help="Output directory."),
+    limit: int | None = typer.Option(None, "--limit", "-L", help="Limit processed invoices (for smoke runs)."),
+    verbose: bool = typer.Option(False, "--verbose", help="Show per-invoice failure details."),
+) -> None:
+    """E2E benchmark: generate → process → compare against ground truth."""
+    _bootstrap()
+    cfg = get_config()
+
+    if count < 1:
+        console.print("[red]✗ --count must be >= 1[/red]")
+        raise typer.Exit(code=2)
+    if not (0.0 < threshold <= 1.0):
+        console.print("[red]✗ --threshold must be in (0.0, 1.0][/red]")
+        raise typer.Exit(code=2)
+
+    # ---------------------------------------------------------- pre-flight
+    if not is_ollama_available(cfg.ollama.base_url):
+        console.print(
+            Panel.fit(
+                f"[red]Ollama not reachable at {cfg.ollama.base_url}[/red]\n\n"
+                f"  Start: [cyan]ollama serve[/cyan]\n"
+                f"  Pull:  [cyan]ollama pull {cfg.ollama.model}[/cyan]",
+                title="⚠️  Ollama required",
+                style="red",
+            )
+        )
+        raise typer.Exit(code=3)
+    if not has_model(cfg.ollama.model, cfg.ollama.base_url):
+        console.print(
+            f"[red]✗ Model {cfg.ollama.model} not available. "
+            f"Run: ollama pull {cfg.ollama.model}[/red]"
+        )
+        raise typer.Exit(code=3)
+
+    # ---------------------------------------------------------- 1. generate
+    out = Path(out)
+    ensure_dir(out)
+    sim_dir = out / "simulated"
+    console.print(
+        f"[cyan]1/3[/cyan] Generating [bold]{count}[/bold] invoice(s) "
+        f"→ [dim]{sim_dir}[/dim]"
+    )
+    with console.status("[cyan]Simulating…[/cyan]"):
+        generate(count=count, out_dir=sim_dir, seed=seed, with_scans=False)
+
+    pdfs = sorted((sim_dir / "pdf").glob("*.pdf"))
+    if limit is not None and limit > 0:
+        pdfs = pdfs[:limit]
+    if not pdfs:
+        console.print("[red]✗ No PDFs generated[/red]")
+        raise typer.Exit(code=2)
+
+    # ---------------------------------------------------------- 2. process
+    console.print(
+        f"[cyan]2/3[/cyan] Processing [bold]{len(pdfs)}[/bold] PDF(s) "
+        f"via {cfg.ollama.model}"
+    )
+
+    results: list[dict] = []
+    errors: list[tuple[str, str]] = []
+
+    # v1.1 / A': single LLM instance reused across the batch.
+    # No warm-up here so benchmark timings stay comparable to v1.0.
+    shared_llm = create_llm(
+        base_url=cfg.ollama.base_url,
+        model=cfg.ollama.model,
+        temperature=cfg.ollama.temperature,
+        num_ctx=cfg.ollama.num_ctx,
+        timeout_s=cfg.ollama.timeout_s,
+    )
+
+    with console.status(f"[cyan]Processing 0/{len(pdfs)}…[/cyan]") as status:
+        for i, pdf in enumerate(pdfs, 1):
+            status.update(f"[cyan]Processing {i}/{len(pdfs)}: {pdf.name}[/cyan]")
+            try:
+                text_result = extract_text_pdf(
+                    pdf, min_chars=cfg.pdf.min_text_chars_for_digital,
+                )
+                if text_result.method != "digital":
+                    errors.append((pdf.name, f"needs OCR ({text_result.method})"))
+                    continue
+
+                llm_result = extract_invoice(
+                    text_result.text,
+                    base_url=cfg.ollama.base_url,
+                    model=cfg.ollama.model,
+                    temperature=cfg.ollama.temperature,
+                    num_ctx=cfg.ollama.num_ctx,
+                    timeout_s=cfg.ollama.timeout_s,
+                    prompt_path=cfg.ollama.prompt_path,
+                    fallback_prompt_path=cfg.ollama.fallback_prompt_path,
+                    min_text_chars=cfg.ollama.min_text_chars,
+                    llm=shared_llm,   # v1.1 / A': reuse instance
+                )
+
+                gt_path = sim_dir / "ground_truth" / f"{pdf.stem}.json"
+                if not gt_path.exists():
+                    errors.append((pdf.name, f"ground truth not found: {gt_path.name}"))
+                    continue
+                gt = json.loads(gt_path.read_text(encoding="utf-8"))
+
+                predicted = llm_result.invoice.model_dump(mode="json")
+                results.append({
+                    "name": pdf.stem,
+                    "predicted": predicted,
+                    "expected": gt,
+                    "duration_ms": llm_result.duration_ms,
+                    "retries": llm_result.retries,
+                    "fallback_used": llm_result.fallback_used,
+                })
+            except (LLMExtractionError, OllamaUnavailableError) as exc:
+                errors.append((pdf.name, str(exc)))
+            except Exception as exc:
+                errors.append((pdf.name, f"{type(exc).__name__}: {exc}"))
+
+    if not results:
+        console.print(
+            Panel.fit(
+                "[red]No invoices could be processed.[/red]\n"
+                f"Errors: {len(errors)}",
+                title="❌ Benchmark failed",
+                style="red",
+            )
+        )
+        for name, err in errors[:5]:
+            console.print(f"  [red]•[/red] {name}: {err}")
+        raise typer.Exit(code=1)
+
+    # ---------------------------------------------------------- 3. compare
+    console.print("[cyan]3/3[/cyan] Comparing against ground truth…")
+    per_record = [compare_invoice(r["predicted"], r["expected"]) for r in results]
+    agg = aggregate_accuracy(per_record)
+    overall = overall_accuracy(agg)
+    critical = critical_accuracy(agg)
+    worst_critical = min(critical.values())
+    passed = worst_critical >= threshold
+
+    # ---------------------------------------------------------- save results
+    result_file = out / f"results_seed{seed}_{len(results)}inv.json"
+    result_file.write_text(
+        json.dumps({
+            "seed": seed,
+            "count": len(results),
+            "errors": [{"name": n, "error": e} for n, e in errors],
+            "aggregated": agg,
+            "overall": overall,
+            "critical": critical,
+            "threshold": threshold,
+            "passed": passed,
+            "model": cfg.ollama.model,
+            "per_record": [
+                {
+                    "name": r["name"],
+                    "duration_ms": r["duration_ms"],
+                    "retries": r["retries"],
+                    "fallback_used": r["fallback_used"],
+                    "fields": per_record[i],
+                }
+                for i, r in enumerate(results)
+            ],
+        }, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+    # ---------------------------------------------------------- print
+    _print_benchmark(results, agg, overall, critical, threshold, passed, errors, verbose, result_file)
+
+    if not passed:
+        raise typer.Exit(code=1)
+
+
+def _print_benchmark(
+    results: list[dict],
+    agg: dict[str, float],
+    overall: float,
+    critical: dict[str, float],
+    threshold: float,
+    passed: bool,
+    errors: list[tuple[str, str]],
+    verbose: bool,
+    result_file: Path,
+) -> None:
+    # --- per-field accuracy table (worst first)
+    t = Table(title=f"📊 Field-level accuracy ({len(results)} invoice(s))")
+    t.add_column("Field", style="cyan")
+    t.add_column("Accuracy", justify="right")
+    t.add_column("", justify="left", style="dim")
+
+    for field in sorted(agg, key=lambda f: (agg[f], f)):
+        acc = agg[field]
+        color = "green" if acc >= threshold else "yellow" if acc >= 0.7 else "red"
+        bar_len = int(acc * 20)
+        bar = "█" * bar_len + "░" * (20 - bar_len)
+        critical_marker = "🔑" if field in CRITICAL_FIELDS else "  "
+        t.add_row(
+            f"{critical_marker} {field}",
+            f"[{color}]{acc * 100:5.1f}%[/{color}]",
+            f"[{color}]{bar}[/{color}]",
+        )
+    console.print(t)
+
+    # --- critical fields box
+    ct = Table(title=f"🔑 Critical fields (threshold: {threshold * 100:.0f}%)")
+    ct.add_column("Field", style="cyan")
+    ct.add_column("Accuracy", justify="right")
+    ct.add_column("Status")
+    for field in CRITICAL_FIELDS:
+        acc = critical.get(field, 0.0)
+        ok = acc >= threshold
+        color = "green" if ok else "red"
+        ct.add_row(field, f"[{color}]{acc * 100:5.1f}%[/{color}]",
+                   f"[{color}]{'✓' if ok else '✗'}[/{color}]")
+    console.print(ct)
+
+    # --- per-invoice summary (if verbose)
+    if verbose:
+        console.print("\n[cyan]Per-invoice results:[/cyan]")
+        vt = Table()
+        vt.add_column("Invoice")
+        vt.add_column("Overall", justify="right")
+        vt.add_column("Duration", justify="right", style="dim")
+        vt.add_column("Retries", justify="right", style="dim")
+        for r in results:
+            fields = compare_invoice(r["predicted"], r["expected"])
+            acc = sum(fields.values()) / len(fields)
+            color = "green" if acc >= threshold else "yellow" if acc >= 0.7 else "red"
+            vt.add_row(
+                r["name"],
+                f"[{color}]{acc * 100:5.1f}%[/{color}]",
+                f"{r['duration_ms']} ms",
+                str(r["retries"]),
+            )
+        console.print(vt)
+
+    # --- timing
+    if results:
+        durations = [r["duration_ms"] for r in results]
+        avg = sum(durations) / len(durations)
+        total_s = sum(durations) / 1000
+        console.print(
+            f"\n[dim]Timing: avg {avg:.0f} ms/invoice · "
+            f"total {total_s:.1f}s[/dim]"
+        )
+
+    # --- errors
+    if errors:
+        console.print(f"\n[yellow]⚠ {len(errors)} error(s):[/yellow]")
+        for name, err in errors[:10]:
+            console.print(f"  [red]•[/red] {name}: {err}")
+        if len(errors) > 10:
+            console.print(f"  [dim]… and {len(errors) - 10} more[/dim]")
+
+    # --- final verdict
+    console.print()
+    if passed:
+        console.print(
+            Panel.fit(
+                f"[green][bold]✓ PASSED[/bold][/green]\n\n"
+                f"Overall accuracy: [bold]{overall * 100:.1f}%[/bold]\n"
+                f"Worst critical field: [bold]{min(critical.values()) * 100:.1f}%[/bold] "
+                f"(threshold {threshold * 100:.0f}%)\n"
+                f"Results saved to: [dim]{result_file}[/dim]",
+                title="🎉 Benchmark",
+                style="green",
+            )
+        )
+    else:
+        worst_field = min(critical, key=critical.get)
+        console.print(
+            Panel.fit(
+                f"[red][bold]✗ FAILED[/bold][/red]\n\n"
+                f"Overall accuracy: [bold]{overall * 100:.1f}%[/bold]\n"
+                f"Worst critical: [bold]{worst_field}[/bold] "
+                f"at {critical[worst_field] * 100:.1f}% "
+                f"(threshold {threshold * 100:.0f}%)\n"
+                f"Results saved to: [dim]{result_file}[/dim]",
+                title="⚠️  Benchmark",
+                style="red",
+            )
+        )
+# ---------------------------------------------------------------------- stats
+
+@app.command()
+def stats() -> None:
+    """Show processing statistics (grouped by stage/method and folder)."""
+    _bootstrap()
+
+    def _collect(folder: Path) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        if not folder.exists():
+            return counts
+        for f in folder.glob("*.json"):
+            try:
+                data = json.loads(f.read_text(encoding="utf-8"))
+                stage = data.get("stage", "unknown")
+                counts[stage] = counts.get(stage, 0) + 1
+            except Exception:
+                counts["corrupt"] = counts.get("corrupt", 0) + 1
+        return counts
+
+    t = Table(title="📊 SmartDoc statistics")
+    t.add_column("Folder", style="dim")
+    t.add_column("Stage", style="cyan")
+    t.add_column("Count", justify="right", style="green")
+
+    total = 0
+    for folder_name in ("processed", "review", "rejected"):
+        counts = _collect(Path(folder_name))
+        if not counts:
+            t.add_row(folder_name, "[dim]–[/dim]", "0")
+            continue
+        for stage in sorted(counts):
+            t.add_row(folder_name, stage, str(counts[stage]))
+            total += counts[stage]
+
+    t.add_section()
+    t.add_row("[bold]TOTAL[/bold]", "", f"[bold]{total}[/bold]")
+    console.print(t)
+
+
+# ---------------------------------------------------------------------- doctor
+
+
+def _check_tesseract_langs(tess_cmd: str | None) -> tuple[bool, str]:
+    exe = tess_cmd or shutil.which("tesseract")
+    if not exe:
+        return False, "not found"
+    try:
+        result = subprocess.run(
+            [exe, "--list-langs"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        output = (result.stdout or "") + (result.stderr or "")
+        langs = [
+            line.strip() for line in output.splitlines()
+            if line.strip() and not line.lower().startswith("list")
+        ]
+        has_slv = "slv" in langs
+        has_eng = "eng" in langs
+        flags = [f"slv {'✓' if has_slv else '✗'}", f"eng {'✓' if has_eng else '✗'}"]
+        return has_slv, f"{len(langs)} lang(s): {', '.join(flags)}"
+    except Exception as exc:
+        return False, f"error ({exc})"
+
+
+@app.command()
+def doctor() -> None:
+    """Check environment: Python, packages, fonts, Ollama, Tesseract, Poppler."""
+    _bootstrap()
+    cfg = get_config()
+    console.print(Panel.fit(f"invoicebot doctor  ·  v{__version__}", style="cyan"))
+
+    _line("Python >= 3.11", sys.version_info >= (3, 11), sys.version.split()[0])
+
+    for label, mod in (
+        ("reportlab", "reportlab"), ("Pillow", "PIL"),
+        ("pdf2image", "pdf2image"), ("pytesseract", "pytesseract"),
+        ("pypdf", "pypdf"), ("typer", "typer"),
+        ("rich", "rich"), ("pydantic", "pydantic"),
+        ("langchain_core", "langchain_core"),
+        ("langchain_ollama", "langchain_ollama"),
+    ):
+        try:
+            __import__(mod)
+            _line(f"package: {label}", True, "installed")
+        except ImportError:
+            _line(f"package: {label}", False, "MISSING")
+
+    try:
+        reg, bold = find_fonts()
+        _line("font (regular)", True, str(reg))
+        _line("font (bold)", bold is not None, str(bold) if bold else "using regular")
+    except FileNotFoundError as exc:
+        _line("font", False, str(exc).splitlines()[0])
+
+    tess_ok = is_tesseract_available()
+    tess_cmd = cfg.ocr.tesseract_cmd
+    if tess_ok:
+        _line("Tesseract", True, tess_cmd or shutil.which("tesseract") or "in PATH")
+        slv_ok, lang_info = _check_tesseract_langs(tess_cmd)
+        _line("Tesseract languages", slv_ok, lang_info)
+    else:
+        _line("Tesseract", False, "not installed (needed for OCR)")
+
+    _line("Poppler (pdftoppm)", is_poppler_available(),
+          shutil.which("pdftoppm") or "not in PATH")
+
+    if is_ollama_available(cfg.ollama.base_url):
+        _line("Ollama service", True, cfg.ollama.base_url)
+        if has_model(cfg.ollama.model, cfg.ollama.base_url):
+            _line(f"Ollama model ({cfg.ollama.model})", True, "available")
+        else:
+            _line(f"Ollama model ({cfg.ollama.model})", False,
+                  f"run: ollama pull {cfg.ollama.model}")
+    else:
+        _line("Ollama service", False,
+              f"unreachable at {cfg.ollama.base_url} (run: ollama serve)")
+
+    _line("prompt (main)", cfg.ollama.prompt_path.exists(), str(cfg.ollama.prompt_path))
+    _line("prompt (fallback)", cfg.ollama.fallback_prompt_path.exists(),
+          str(cfg.ollama.fallback_prompt_path))
+    _line("config file", Path("config/config.yaml").exists(), "config/config.yaml")
+    _line(".env file", Path(".env").exists(), ".env (optional)")
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()
