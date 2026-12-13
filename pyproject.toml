@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "invoicebot"
+version = "0.1.0"
+description = "SmartDoc – local AI assistant for invoice processing"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "SmartDoc Team" }]
+license = { text = "MIT" }
+
+dependencies = [
+    "typer>=0.12",
+    "rich>=13.0",
+    "reportlab>=4.0",
+    "pillow>=10.0",
+    "pdf2image>=1.17",
+    "pytesseract>=0.3.10",
+    "pypdf>=4.0",
+    "pyyaml>=6.0",
+    "loguru>=0.7",
+    "pydantic>=2.6",
+    "pydantic-settings>=2.2",
+    "langchain-core>=0.3",
+    "langchain-ollama>=0.2",
+    "openpyxl>=3.1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-mock>=3.12"]
+
+[project.scripts]
+invoicebot = "invoicebot.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/invoicebot"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"
+markers = [
+    "slow: marks tests as slow (require Ollama + qwen2.5:7b, ~5-10min)",
+]
