@@ -1,2 +1,351 @@
-# Document-Simulator
-Local AI assistant for automated PDF invoice processing
+# Smart Document Simulator (invoicebot)
+
+> **Local AI assistant for automated PDF invoice processing** – reads digital and scanned PDFs, extracts key data with a local LLM (Qwen 2.5), validates it, and exports to Excel/CSV.
+
+[![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Ollama](https://img.shields.io/badge/LLM-Qwen%202.5%207B-purple.svg)](https://ollama.com)
+
+**All data stays local.** No cloud, no telemetry, no external calls.
+
+---
+
+## > Features (v1.0)
+
+-  **PDF reading** – digital (pypdf) and scanned (Tesseract OCR, `slv+eng`)
+-  **LLM extraction** – Qwen 2.5 7B via Ollama, structured JSON with Pydantic schema
+-  **Validation** – 6 business rules, confidence score, automatic review routing
+-  **Review workflow** – low-confidence documents go to `review/`, manual approve/reject
+-  **Export** – Excel (2 sheets: `Invoices` + `Line Items`) and CSV (UTF-8 BOM, `;` delimiter)
+-  **Benchmark** – measure field-by-field accuracy on generated invoices
+-  **Simulator** – generate synthetic invoices with fictional `TI` (test-id) tax IDs and IBANs, plus ground-truth JSON
+-  **Privacy** – everything local, no external calls
+
+> **Note:** Synthetic invoices use a **fictional** country code `TI` for
+> tax IDs and IBANs, so generated demo data cannot be mistaken for real
+> documents. Actual Slovenian PDF invoices are still supported for processing.
+
+---
+
+## > Quick start (Windows)
+
+### 1. Prerequisites
+
+| Tool | Purpose | Download |
+|---|---|---|
+| Python 3.11+ | Runtime | [python.org](https://www.python.org/downloads/) |
+| Ollama (Windows) | LLM runtime | [ollama.com](https://ollama.com) |
+| Tesseract OCR + `slv` language | OCR | [UB-Mannheim](https://github.com/UB-Mannheim/tesseract/wiki) |
+| Poppler for Windows | PDF → image | [poppler-windows](https://github.com/oschwartz10612/poppler-windows/releases) |
+
+**After installing Ollama**, run in a terminal:
+
+```powershell
+ollama pull qwen2.5:7b
+```
+
+**After installing Tesseract** – in the installer wizard **check "Slovenian"**.
+
+**Poppler** – extract the archive to e.g. `C:\poppler\` and add `C:\poppler\Library\bin\` to `PATH`.
+
+### 2. Install the project
+
+```powershell
+git clone <repo> smartdoc
+cd smartdoc
+
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+
+pip install -e ".[dev]"
+copy .env.example .env
+```
+
+### 3. Verify environment
+
+```powershell
+invoicebot doctor
+```
+
+All critical items must be green (`✓`):
+- Python, packages, fonts
+- Tesseract + `slv` language
+- Poppler
+- Ollama + `qwen2.5:7b`
+- Prompt files
+
+### 4. First run
+
+```powershell
+# Generate 10 synthetic invoices
+invoicebot simulate --count 10 --seed 42
+
+# Process them
+invoicebot process simulated/pdf --limit 3
+
+# Export to Excel/CSV
+invoicebot export
+```
+
+Files appear in `output/invoices_<timestamp>.xlsx` and `.csv`.
+
+---
+
+## > Usage
+
+### Simulator
+
+```powershell
+invoicebot simulate --count 50 --seed 42
+invoicebot simulate --count 20 --seed 7 --with-scans      # + OCR test
+invoicebot simulate --count 10 --template B               # single layout
+```
+
+### Processing
+
+```powershell
+# Basic – all PDFs in folder
+invoicebot process inbox
+
+# Only first 5 (fast testing)
+invoicebot process inbox --limit 5
+
+# Without LLM (text only – for debugging)
+invoicebot process inbox --no-llm
+
+# Without OCR fallback
+invoicebot process inbox --no-ocr
+
+# Reprocess already-processed files too
+invoicebot process inbox --force
+
+# Only show what would be processed
+invoicebot process inbox --dry-run
+```
+
+### Review
+
+```powershell
+invoicebot review list                    # documents in review/
+invoicebot review show <doc_id>           # details
+invoicebot review approve <doc_id>        # move to processed/
+invoicebot review reject <doc_id> -r "bad OCR"
+```
+
+### Export
+
+```powershell
+invoicebot export                                  # Excel + CSV
+invoicebot export --format excel                   # Excel only
+invoicebot export --format csv                     # CSV only
+invoicebot export --include-review                 # + review/ documents
+invoicebot export --name my_export --out C:\temp   # custom name/path
+```
+
+### Benchmark
+
+```powershell
+# Quick smoke test (5 invoices, ~2 min on CPU)
+invoicebot benchmark --count 5 --seed 7 --threshold 0.75 --verbose
+
+# Full test (20 invoices, ~5–10 min)
+invoicebot benchmark --count 20 --seed 42 --threshold 0.90
+```
+
+### Statistics and diagnostics
+
+```powershell
+invoicebot stats
+invoicebot doctor
+invoicebot show <doc_id>
+```
+
+---
+
+## > Folder structure
+
+```
+smartdoc/
+├── inbox/                ← incoming PDFs
+├── processed/            ← successfully processed (JSON files)
+├── review/               ← low confidence (JSON files + PDF files)
+├── rejected/             ← errors (JSON files)
+├── output/               ← Excel/CSV exports
+├── logs/                 ← log files
+├── simulated/            ← simulator output (pdf and pdf_scanned + ground truth JSON files) 
+├── config/
+│   ├── config.yaml
+│   ├── prompts/          ← LLM prompts
+│   └── fonts/            ← TTF fonts (DejaVuSans)
+└── src/invoicebot/       ← Python package
+```
+
+Each processed document gets a **JSON record** in `processed/` or `review/`:
+
+```json
+{
+  "stage": "validated",
+  "method": "digital",
+  "doc_id": "a1b2c3d4e5f6a7b8",
+  "source_path": "inbox/RAC-2024-0001.pdf",
+  "extracted_at": "2025-03-15T10:30:00",
+  "text": "...",
+  "invoice": { "invoice_number": "RAC-2024-0001", ... },
+  "llm": { "model": "qwen2.5:7b", "duration_ms": 15234, ... },
+  "validation": { "confidence": 1.0, "needs_review": false, ... }
+}
+```
+
+---
+
+## ⚙️ Configuration
+
+All settings in `config/config.yaml`; override via **environment variables** in `.env`:
+
+```dotenv
+# .env (copied from .env.example)
+SMARTDOC_OLLAMA__MODEL=qwen2.5:7b
+SMARTDOC_OCR__TESSERACT_CMD=C:/Program Files/Tesseract-OCR/tesseract.exe
+SMARTDOC_LOGGING__LEVEL=INFO
+```
+
+Format: `SMARTDOC_<SECTION>__<FIELD>` (double underscore for nesting).
+
+**Precedence (highest → lowest):**
+1. Constructor arguments
+2. Env variables (`SMARTDOC_*`)
+3. `.env` file
+4. `config/config.yaml`
+5. Defaults in code
+
+---
+
+## > Tests
+
+```powershell
+# Fast tests (no Ollama, ~10s)
+pytest -m "not slow"
+
+# Only E2E (slow, requires Ollama, ~5–10 min)
+pytest -m slow
+
+# All
+pytest
+```
+
+Tests cover:
+- Simulator (PDF + ground-truth consistency)
+- PDF reading (digital)
+- OCR (scanned, skipif no Tesseract)
+- LLM (mock + real)
+- Validation (all rules)
+- Export (structure, BOM, formats)
+- Review workflow
+- E2E benchmark (20 invoices, >90% critical fields)
+
+---
+
+## > Troubleshooting
+
+See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
+**Most common:**
+
+| Error | Solution |
+|---|---|
+| `Ollama not reachable` | Run `ollama serve` in another terminal |
+| `Model not found` | `ollama pull qwen2.5:7b` |
+| `Poppler not found` | Add `poppler/Library/bin` to `PATH`, reopen PowerShell |
+| `Tesseract lang slv missing` | Reinstall Tesseract, check "Slovenian" |
+| `No TTF font with č š ž` | Download `DejaVuSans.ttf` to `config/fonts/` |
+| `LLM JSON validation failed` | Check `config/prompts/invoice_v1.0.txt`; increase `num_ctx` |
+
+---
+
+## > Documentation
+
+- [User Guide](docs/USER_GUIDE.md) – step-by-step for accountants
+- [Architecture](docs/ARCHITECTURE.md) – technical overview
+- [Troubleshooting](docs/TROUBLESHOOTING.md) – common issues
+- [CHANGELOG](CHANGELOG.md) – versions
+- [Prompts](examples/sample_prompts.md) – how to customize the LLM
+
+---
+
+## > Tech stack
+
+| Layer | Technology |
+|---|---|
+| Language | Python 3.11+ |
+| CLI | Typer + Rich |
+| Config | pydantic-settings + YAML |
+| PDF reading | pypdf |
+| OCR | Tesseract + pdf2image + pytesseract |
+| LLM | LangChain + Ollama (Qwen 2.5 7B) |
+| Models | Pydantic v2 |
+| Excel | openpyxl |
+| CSV | stdlib csv (UTF-8 BOM) |
+| Logging | loguru |
+| Tests | pytest + pytest-mock |
+| Simulator | ReportLab + Faker |
+
+---
+
+## > Privacy and security
+
+- **All data stays local** – Ollama runs on `localhost`
+- **No telemetry** – `LANGCHAIN_TRACING_V2=false`
+- **Logs** do not contain full invoice text
+- **`.env`** not in git (in `.gitignore`)
+- **Sensitive folders** (`inbox/`, `processed/`, `review/`, `rejected/`, `output/`, `logs/`, `simulated/`) in `.gitignore`
+
+---
+
+## > Performance
+
+On an average laptop (CPU only, no GPU):
+
+| Step | Time |
+|---|---|
+| Digital PDF extraction | 50–200 ms |
+| OCR (1 page, 300 DPI) | 2–5 s |
+| LLM (Qwen 2.5 7B, CPU) | 10–30 s |
+| **Total per document** | **~15–40 s** |
+
+For 50 PDFs: **~10–20 min** (CPU) or **~1–2 min** (GPU).
+
+---
+
+## > Roadmap
+
+### > v1.0 (MVP – current)
+- Simulator, PDF reading, OCR, LLM extraction
+- Validation, review workflow
+- Excel + CSV export
+- Benchmark
+
+### <> v1.1 (planned)
+- Parallel processing
+- IMAP email import
+- Google Sheets export
+
+### <> v2.0 (planned)
+- Web UI (FastAPI + React)
+- Accounting software integrations
+- Contracts support
+
+---
+
+## > License
+
+[MIT](LICENSE) © 2026 SmartDoc Team
+
+---
+
+## > Acknowledgments
+
+- [Ollama](https://ollama.com) – local LLM runtime
+- [Qwen](https://qwenlm.github.io/) – open LLM model
+- [LangChain](https://www.langchain.com/) – LLM orchestration
+- [Tesseract](https://github.com/tesseract-ocr/tesseract) – OCR engine
+- [ReportLab](https://www.reportlab.com/) – PDF generation
