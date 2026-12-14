@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "SmartDoc – local AI assistant for invoice processing"
 readme = "README.md"
 requires-python = ">=3.11"
-authors = [{ name = "SmartDoc Team" }]
+authors = [{ name = "ddob-dev" }]
 license = { text = "MIT" }
 
 dependencies = [
