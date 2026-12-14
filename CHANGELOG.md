@@ -6,7 +6,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · [SemVer](htt
 
 ---
 
-## [1.0.0] – 2025-03-15
+## [1.0.0] – 2026-12-10
 
 ### 🎉 First stable release – MVP
 
