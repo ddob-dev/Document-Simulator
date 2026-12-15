@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -33,6 +34,7 @@ from invoicebot.extractors import (
     warm_up_llm,
 )
 from invoicebot.extractors.ocr import is_poppler_available, is_tesseract_available
+from invoicebot.fetchers import FetchError, fetch_invoices
 from invoicebot.logging import setup_logging
 from invoicebot.simulator import generate
 from invoicebot.simulator.fonts import find_fonts
@@ -544,9 +546,115 @@ def _print_summary(rows: list[dict], stats: dict, total: int) -> None:
             f"Run: [cyan]invoicebot review list[/cyan][/dim]"
         )
 
+# ---------------------------------------------------------------------- fetch
+
+@app.command()
+def fetch(
+    limit: int = typer.Option(
+        50, "--limit", "-n", help="Maximum emails to scan."
+    ),
+    folder: str | None = typer.Option(
+        None, "--folder", help="Override IMAP folder (default from config)."
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="List matching emails without downloading."
+    ),
+    auto_process: bool = typer.Option(
+        False, "--auto-process", help="Run `process` on inbox/ after fetch."
+    ),
+    no_mark_read: bool = typer.Option(
+        False, "--no-mark-read", help="Do not mark emails as read."
+    ),
+    no_move: bool = typer.Option(
+        False, "--no-move", help="Do not move emails to the Processed folder."
+    ),
+) -> None:
+    """Fetch PDF attachments from an IMAP inbox into inbox/."""
+    _bootstrap()
+    cfg = get_config()
+
+    if not cfg.imap.user:
+        console.print(
+            Panel.fit(
+                "[red]IMAP not configured.[/red]\n\n"
+                "Set in [cyan]config/config.yaml[/cyan]:\n"
+                "  [cyan]imap.user[/cyan]: your.email@gmail.com\n\n"
+                f"And in [cyan].env[/cyan]:\n"
+                f"  [cyan]{cfg.imap.password_env}[/cyan]=your-app-password\n\n"
+                "See [cyan]docs/SETUP_GMAIL.md[/cyan] for step-by-step.",
+                title="⚠️  IMAP required",
+                style="red",
+            )
+        )
+        raise typer.Exit(code=3)
+
+    inbox_dir = Path("inbox")
+
+    try:
+        with console.status(
+            f"[cyan]Fetching from {cfg.imap.host}…[/cyan]"
+        ):
+            result = fetch_invoices(
+                cfg,
+                inbox_dir,
+                limit=limit,
+                folder=folder,
+                dry_run=dry_run,
+                mark_as_read=False if no_mark_read else None,
+                move_to_processed=not no_move,
+            )
+    except FetchError as exc:
+        console.print(f"[red]✗ {exc}[/red]")
+        raise typer.Exit(code=3)
+
+    # ---------------------------------------------------------- summary
+    title = "📥 Fetch (dry run)" if dry_run else "📥 Fetch (downloaded)"
+    t = Table(title=title)
+    t.add_column("Item", style="cyan")
+    t.add_column("Value", justify="right")
+    t.add_row("Emails scanned",  str(result.emails_scanned))
+    t.add_row("Emails matched",  str(result.emails_matched))
+    t.add_row("PDFs downloaded", str(len(result.downloaded)))
+    t.add_row("Skipped",         str(len(result.skipped)))
+    t.add_row("Errors",          str(len(result.errors)))
+    console.print(t)
+
+    if result.downloaded and not dry_run:
+        console.print("\n[green]Downloaded:[/green]")
+        for p in result.downloaded:
+            console.print(f"  [green]✓[/green] {p}")
+
+    if result.downloaded and dry_run:
+        console.print("\n[yellow]Would download:[/yellow]")
+        for p in result.downloaded:
+            console.print(f"  [yellow]·[/yellow] {p}")
+
+    if result.skipped:
+        console.print("\n[dim]Skipped:[/dim]")
+        for name, reason in result.skipped[:10]:
+            console.print(f"  [dim]· {name}: {reason}[/dim]")
+        if len(result.skipped) > 10:
+            console.print(f"  [dim]… and {len(result.skipped) - 10} more[/dim]")
+
+    if result.errors:
+        console.print("\n[red]Errors:[/red]")
+        for name, err in result.errors[:5]:
+            console.print(f"  [red]✗[/red] {name}: {err}")
+        if len(result.errors) > 5:
+            console.print(f"  [red]… and {len(result.errors) - 5} more[/red]")
+
+    # ---------------------------------------------------------- auto-process
+    if auto_process and result.downloaded and not dry_run:
+        console.print("\n[cyan]→ Running process on inbox/…[/cyan]")
+        rc = subprocess.run(
+            [sys.executable, "-m", "invoicebot", "process", str(inbox_dir)],
+            check=False,
+        ).returncode
+        if rc != 0:
+            console.print(f"[yellow]⚠ process exited with code {rc}[/yellow]")
+            raise typer.Exit(code=rc)
 
 # ---------------------------------------------------------------------- show
-
 
 @app.command()
 def show(doc_id: str = typer.Argument(..., help="Document ID (short hash)")) -> None:
@@ -1285,6 +1393,39 @@ def doctor() -> None:
     _line("prompt (main)", cfg.ollama.prompt_path.exists(), str(cfg.ollama.prompt_path))
     _line("prompt (fallback)", cfg.ollama.fallback_prompt_path.exists(),
           str(cfg.ollama.fallback_prompt_path))
+
+    # --- IMAP
+    if cfg.imap.user:
+        _line("IMAP user", True, cfg.imap.user)
+        password = os.environ.get(cfg.imap.password_env)
+        if password:
+            _line("IMAP password", True, f"from {cfg.imap.password_env}")
+            try:
+                from imap_tools import MailBox as _MailBox
+                with _MailBox(
+                    cfg.imap.host, port=cfg.imap.port
+                ).login(
+                    cfg.imap.user, password, initial_folder=cfg.imap.folder
+                ) as mb:
+                    folders = [f.name for f in mb.folder.list()]
+                _line("IMAP connection", True, f"{cfg.imap.host}:{cfg.imap.port}")
+                _line(
+                    "IMAP folders", True,
+                    ", ".join(folders[:8]) + (" …" if len(folders) > 8 else ""),
+                )
+            except Exception as exc:
+                _line(
+                    "IMAP connection", False,
+                    f"{type(exc).__name__}: {exc}",
+                )
+        else:
+            _line(
+                "IMAP password", False,
+                f"env var {cfg.imap.password_env} not set (see docs/SETUP_GMAIL.md)",
+            )
+    else:
+        _line("IMAP", False, "not configured (see docs/SETUP_GMAIL.md)")
+
     _line("config file", Path("config/config.yaml").exists(), "config/config.yaml")
     _line(".env file", Path(".env").exists(), ".env (optional)")
 
