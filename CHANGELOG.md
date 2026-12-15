@@ -96,9 +96,9 @@ Complete pipeline from PDF to Excel/CSV export, entirely local, no cloud.
 
 #### Known limitations
 
-- **Invoices only** (contracts in v1.1)
-- **Windows only** (v1.0); Linux/macOS in v1.1
-- **Excel/CSV only** (no Google Sheets in v1.0)
+- **Invoices only** (contracts in v1.2)
+- **Windows only** (v1.0); Linux/macOS in v1.2
+- **Excel/CSV only** (no Google Sheets in v1.1)
 - LLM **~10–30 s / document** on CPU
 - Only **Slovenian and English** documents supported
 
