@@ -8,6 +8,7 @@ from .llm_extractor import (
     extract_invoice,
     has_model,
     is_ollama_available,
+    warm_up_llm,
 )
 from .ocr import OCRError, OCRResult, extract_text as extract_text_ocr
 from .pdf_text import (
@@ -36,4 +37,5 @@ __all__ = [
     "is_ollama_available",
     "has_model",
     "create_llm",
+    "warm_up_llm",
 ]
