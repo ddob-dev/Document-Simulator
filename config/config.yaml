@@ -41,3 +41,14 @@ simulator:
   default_seed: 42
   fonts_dir: "config/fonts"
   templates: ["A", "B", "C"]
+
+imap:
+  host: "imap.gmail.com"
+  port: 993
+  user: ""
+  password_env: "SMARTDOC_IMAP__PASSWORD"
+  folder: "INBOX"
+  processed_folder: "Processed"
+  filter_from: []
+  filter_subject_contains: ["invoice", "račun", "rechnung"]
+  mark_as_read: true
