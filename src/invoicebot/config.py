@@ -64,6 +64,19 @@ class SimulatorConfig(BaseModel):
     fonts_dir: Path = Path("config/fonts")
     templates: list[str] = Field(default_factory=lambda: ["A", "B", "C"])
 
+# new class for IMAP
+class IMAPConfig(BaseModel):
+    host: str = "imap.gmail.com"
+    port: int = 993
+    user: str = ""
+    password_env: str = "SMARTDOC_IMAP__PASSWORD"
+    folder: str = "INBOX"
+    processed_folder: str = "Processed"
+    filter_from: list[str] = Field(default_factory=list)
+    filter_subject_contains: list[str] = Field(
+        default_factory=lambda: ["invoice", "račun", "rechnung"]
+    )
+    mark_as_read: bool = True
 
 # ------------------------------------------------------------------ root config
 
@@ -96,6 +109,7 @@ class AppConfig(BaseSettings):
     export: ExportConfig = Field(default_factory=ExportConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     simulator: SimulatorConfig = Field(default_factory=SimulatorConfig)
+    imap: IMAPConfig = Field(default_factory=IMAPConfig)
 
     @classmethod
     def settings_customise_sources(
