@@ -108,22 +108,6 @@ Complete pipeline from PDF to Excel/CSV export, entirely local, no cloud.
 - No telemetry
 - `.env` in `.gitignore`
 
-### Performance
-
-- **Feature A' – LLM instance reuse.** `extract_invoice()` now accepts an
-  optional `llm=` parameter, and `process` / `benchmark` build a single
-  `ChatOllama` instance per batch via `create_llm()`. `process` also performs
-  an explicit warm-up (`warm_up_llm()`) so the model is loaded before the
-  first document; this is shown in the summary as "LLM warm-up: N ms".
-
-  _Measured impact (benchmark 5 invoices, seed 7, CPU-only):_
-  - v1.0 baseline: ~91 s total
-  - v1.1 with A': ~88 s total
-
-  On typical hardware the change is < 5 % (Ollama keeps the model loaded
-  for 5 min by default), so A' is primarily a **code-quality improvement**
-  with predictable warm-up visibility, not a throughput gain.
-  
 ---
 
 ## [Unreleased]
