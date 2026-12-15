@@ -8,7 +8,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · [SemVer](htt
 
 ## [1.0.0] – 2026-12-10
 
-### 🎉 First stable release – MVP
+### First stable release – MVP
 
 Complete pipeline from PDF to Excel/CSV export, entirely local, no cloud.
 
