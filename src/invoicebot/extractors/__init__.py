@@ -4,6 +4,7 @@ from .llm_extractor import (
     LLMExtractionError,
     LLMResult,
     OllamaUnavailableError,
+    create_llm,
     extract_invoice,
     has_model,
     is_ollama_available,
@@ -34,4 +35,5 @@ __all__ = [
     "OllamaUnavailableError",
     "is_ollama_available",
     "has_model",
+    "create_llm",
 ]
