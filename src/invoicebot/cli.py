@@ -19,7 +19,12 @@ from rich.table import Table
 
 from invoicebot import __version__
 from invoicebot.config import get_config
-from invoicebot.exporters import export_to_csv, export_to_excel
+from invoicebot.exporters import (
+    GSheetsError,
+    export_to_csv,
+    export_to_excel,
+    export_to_gsheets,
+)
 from invoicebot.extractors import (
     LLMExtractionError,
     OllamaUnavailableError,
@@ -856,12 +861,11 @@ def review_reject(
 
 # ---------------------------------------------------------------------- export (stub)
 
-
 @app.command()
 def export(
     fmt: str = typer.Option(
         "both", "--format", "-f",
-        help="excel | csv | both",
+        help="excel | csv | gsheets | both | all",
     ),
     include_review: bool = typer.Option(
         False, "--include-review",
@@ -869,21 +873,40 @@ def export(
     ),
     out: Path | None = typer.Option(
         None, "--out", "-o",
-        help="Output directory (default: from config).",
+        help="Output directory for excel/csv (default: from config).",
     ),
     name: str | None = typer.Option(
         None, "--name", "-n",
-        help="Base filename without extension (default: racuni_<timestamp>).",
+        help="Base filename for excel/csv (default: invoices_<timestamp>).",
+    ),
+    gsheets_dry_run: bool = typer.Option(
+        False, "--gsheets-dry-run",
+        help="Prepare GSheets rows without sending (with --format gsheets).",
+    ),
+    gsheets_append: bool = typer.Option(
+        False, "--gsheets-append",
+        help="Append to existing GSheets data (default: overwrite).",
     ),
 ) -> None:
-    """Export processed records to Excel and/or CSV (M8)."""
+    """Export processed records to Excel, CSV and/or Google Sheets (M1.1.4)."""
     _bootstrap()
     cfg = get_config()
 
     fmt = fmt.lower()
-    if fmt not in ("excel", "csv", "both"):
-        console.print(f"[red]✗ --format must be excel, csv or both, got: {fmt}[/red]")
+    valid = {"excel", "csv", "gsheets", "both", "all"}
+    if fmt not in valid:
+        console.print(
+            f"[red]✗ --format must be one of: {', '.join(sorted(valid))}[/red]"
+        )
         raise typer.Exit(code=2)
+
+    # Which formats to run
+    if fmt == "both":
+        formats = {"excel", "csv"}
+    elif fmt == "all":
+        formats = {"excel", "csv", "gsheets"}
+    else:
+        formats = {fmt}
 
     # ---------------------------------------------------------- load records
     folders = [Path("processed")]
@@ -901,23 +924,26 @@ def export(
 
     # ---------------------------------------------------------- determine output
     timestamp = datetime.now().strftime("%Y-%m-%d_%H%M")
-    base_name = name or f"racuni_{timestamp}"
+    base_name = name or f"invoices_{timestamp}"
 
     excel_dir = out if out is not None else cfg.export.excel_dir
     csv_dir = out if out is not None else cfg.export.csv_dir
 
-    results: list[tuple[str, Path, int]] = []
+    # (label, path_or_url, row_count)
+    results: list[tuple[str, str, int]] = []
 
     with console.status(f"[cyan]Exporting {len(records)} record(s)…[/cyan]"):
-        if fmt in ("excel", "both"):
+        # ---- Excel
+        if "excel" in formats:
             try:
                 p = export_to_excel(records, Path(excel_dir) / f"{base_name}.xlsx")
-                results.append(("Excel", p, len(records)))
+                results.append(("Excel", str(p.resolve()), len(records)))
             except Exception as exc:
                 logger.exception("Excel export failed")
                 console.print(f"[red]✗ Excel export failed: {exc}[/red]")
 
-        if fmt in ("csv", "both"):
+        # ---- CSV
+        if "csv" in formats:
             try:
                 p = export_to_csv(
                     records,
@@ -925,10 +951,28 @@ def export(
                     delimiter=cfg.export.csv_delimiter,
                     encoding=cfg.export.csv_encoding,
                 )
-                results.append(("CSV", p, len(records)))
+                results.append(("CSV", str(p.resolve()), len(records)))
             except Exception as exc:
                 logger.exception("CSV export failed")
                 console.print(f"[red]✗ CSV export failed: {exc}[/red]")
+
+        # ---- Google Sheets
+        if "gsheets" in formats:
+            try:
+                gs_result = export_to_gsheets(
+                    records, cfg,
+                    dry_run=gsheets_dry_run,
+                    append=gsheets_append,
+                )
+                label = "GSheets (dry)" if gsheets_dry_run else "GSheets"
+                results.append(
+                    (label, gs_result.spreadsheet_url, gs_result.invoices_written)
+                )
+            except GSheetsError as exc:
+                console.print(f"[red]✗ GSheets export failed: {exc}[/red]")
+            except Exception as exc:
+                logger.exception("GSheets export failed")
+                console.print(f"[red]✗ GSheets export failed: {exc}[/red]")
 
     if not results:
         raise typer.Exit(code=1)
@@ -936,10 +980,10 @@ def export(
     # ---------------------------------------------------------- summary
     t = Table(title=f"📤 Exported {len(records)} record(s)")
     t.add_column("Format", style="cyan")
-    t.add_column("Path", overflow="fold")
+    t.add_column("Path / URL", overflow="fold")
     t.add_column("Rows", justify="right", style="green")
     for label, path, n in results:
-        t.add_row(label, str(path.resolve()), str(n))
+        t.add_row(label, path, str(n))
     console.print(t)
 
     total_lines = sum(
@@ -1312,9 +1356,6 @@ def stats() -> None:
     console.print(t)
 
 
-# ---------------------------------------------------------------------- doctor
-
-
 def _check_tesseract_langs(tess_cmd: str | None) -> tuple[bool, str]:
     exe = tess_cmd or shutil.which("tesseract")
     if not exe:
@@ -1335,7 +1376,7 @@ def _check_tesseract_langs(tess_cmd: str | None) -> tuple[bool, str]:
         return has_slv, f"{len(langs)} lang(s): {', '.join(flags)}"
     except Exception as exc:
         return False, f"error ({exc})"
-
+# ---------------------------------------------------------------------- doctor
 
 @app.command()
 def doctor() -> None:
@@ -1428,6 +1469,62 @@ def doctor() -> None:
 
     _line("config file", Path("config/config.yaml").exists(), "config/config.yaml")
     _line(".env file", Path(".env").exists(), ".env (optional)")
+
+    # --- GSHEET     
+    if cfg.gsheets.spreadsheet_id:
+        creds_path = Path(cfg.gsheets.credentials_path)
+        creds_ok = creds_path.exists()
+        _line("GSheets credentials", creds_ok, str(creds_path))
+
+        if creds_ok:
+            try:
+                import json as _json
+                creds_data = _json.loads(creds_path.read_text(encoding="utf-8"))
+                email = creds_data.get("client_email", "")
+                if email:
+                    _line("GSheets service account", True, email)
+                else:
+                    _line("GSheets service account", False, "client_email missing")
+            except Exception as exc:
+                _line(
+                    "GSheets service account", False,
+                    f"cannot parse JSON: {type(exc).__name__}",
+                )
+
+            # Try a live connection (only when configured)
+            try:
+                from google.oauth2.service_account import (
+                    Credentials as _GSCreds,
+                )
+                from gspread import authorize as _gsauthorize
+
+                _creds = _GSCreds.from_service_account_file(
+                    str(creds_path),
+                    scopes=["https://www.googleapis.com/auth/spreadsheets"],
+                )
+                _client = _gsauthorize(_creds)
+                _sh = _client.open_by_key(cfg.gsheets.spreadsheet_id)
+                _ws_names = [ws.title for ws in _sh.worksheets()]
+                _line("GSheets connection", True, _sh.title)
+                _line(
+                    "GSheets worksheets", True,
+                    ", ".join(_ws_names) if _ws_names else "(none)",
+                )
+            except Exception as exc:
+                _line(
+                    "GSheets connection", False,
+                    f"{type(exc).__name__}: {exc}",
+                )
+        else:
+            _line(
+                "GSheets credentials", False,
+                f"file not found: {creds_path} (see docs/SETUP_GOOGLE_SHEETS.md)",
+            )
+    else:
+        _line(
+            "GSheets", False,
+            "not configured (see docs/SETUP_GOOGLE_SHEETS.md)",
+        )
 
 
 def main() -> None:
