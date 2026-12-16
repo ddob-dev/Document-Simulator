@@ -1,0 +1,213 @@
+# ============================================================================
+# SmartDocumentSimulator (.gitignore)
+# ============================================================================
+# Sections:
+#   1. Python & packaging
+#   2. Testing & coverage
+#   3. Virtual environments
+#   4. IDE / editor
+#   5. OS junk
+#   6. SmartDoc runtime data (user folders)
+#   7. SmartDoc secrets & sensitive files
+#   8. Simulator & benchmark output
+#   9. Logs & diagnostics
+#  10. Fonts (binary, optional)
+# ============================================================================
+
+
+# ---------------------------------------------------------------------------
+# 1. Python & packaging
+# ---------------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Distribution / packaging
+build/
+dist/
+develop-eggs/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# PyInstaller
+*.manifest
+*.spec
+
+# Unit test / coverage
+.pytest_cache/
+.tox/
+.nox/
+.hypothesis/
+.coveragerc
+
+
+# ---------------------------------------------------------------------------
+# 2. Testing & coverage
+# ---------------------------------------------------------------------------
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+*.cover
+*.py,cover
+test_output.txt
+
+
+# ---------------------------------------------------------------------------
+# 3. Virtual environments
+# ---------------------------------------------------------------------------
+.venv/
+venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+
+# ---------------------------------------------------------------------------
+# 4. IDE / editor
+# ---------------------------------------------------------------------------
+# VS Code – allow shared settings, ignore local/user
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+.history/
+
+# PyCharm / IntelliJ
+.idea/
+*.iml
+*.iws
+*.ipr
+
+# Vim / Nano
+*.swp
+*.swo
+*~
+.*.swp
+
+# Emacs
+*~
+\#*\#
+.\#*
+
+# Jupyter
+.ipynb_checkpoints/
+
+
+# ---------------------------------------------------------------------------
+# 5. OS junk
+# ---------------------------------------------------------------------------
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Linux
+*~
+.directory
+.Trash-*
+
+
+# ---------------------------------------------------------------------------
+# 6. SmartDoc runtime data (user folders)
+# ---------------------------------------------------------------------------
+# These folders hold user-generated content that should not be in git.
+# If you want to commit example data, use a dedicated `examples/data/`
+# folder instead and commit only sanitized samples.
+
+inbox/
+processed/
+review/
+rejected/
+output/
+logs/
+
+
+# ---------------------------------------------------------------------------
+# 7. SmartDoc secrets & sensitive files
+# ---------------------------------------------------------------------------
+# .env contains passwords and tokens – NEVER commit
+.env
+.env.*
+!.env.example
+
+# Google service account JSON (grants access to your Google Sheets)
+config/gsheets_service_account.json
+
+# IMAP password should be in .env (already ignored above),
+# but just in case someone stores it inline:
+*.password
+
+# Any private keys / certificates
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+
+
+# ---------------------------------------------------------------------------
+# 8. Simulator & benchmark output
+# ---------------------------------------------------------------------------
+simulated/
+simulated_*/
+benchmark/
+sim_*/
+sim_gs/
+
+# Cache files from any tool
+*.cache
+.cache/
+
+
+# ---------------------------------------------------------------------------
+# 9. Logs & diagnostics
+# ---------------------------------------------------------------------------
+*.log
+diagnostic.txt
+
+# Loguru rotation files (if not under logs/)
+logs.*
+*.log.*
+
+# Python exception dumps
+*.err
+
+
+# ---------------------------------------------------------------------------
+# 10. Fonts (binary – optional)
+# ---------------------------------------------------------------------------
+# TTF/OTF are binary and inflate repo size. By default we ignore them;
+# each user downloads DejaVuSans.ttf into config/fonts/ manually
+# (see README / docs/TROUBLESHOOTING.md).
+#
+# If you prefer to ship fonts with the repo, remove the two lines below
+# and commit config/fonts/DejaVuSans*.ttf instead.
+config/fonts/*.ttf
+config/fonts/*.otf
