@@ -78,6 +78,12 @@ class IMAPConfig(BaseModel):
     )
     mark_as_read: bool = True
 
+# new class for GSHEET
+class GSheetsConfig(BaseModel):
+    credentials_path: Path = Path("config/gsheets_service_account.json")
+    spreadsheet_id: str = ""
+    worksheet_invoices: str = "Invoices"
+    worksheet_lines: str = "Line Items"
 # ------------------------------------------------------------------ root config
 
 
@@ -110,6 +116,7 @@ class AppConfig(BaseSettings):
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     simulator: SimulatorConfig = Field(default_factory=SimulatorConfig)
     imap: IMAPConfig = Field(default_factory=IMAPConfig)
+    gsheets: GSheetsConfig = Field(default_factory=GSheetsConfig)
 
     @classmethod
     def settings_customise_sources(
