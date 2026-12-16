@@ -1,6 +1,6 @@
-# Architecture – Smart Document Simulator v1.0
+# Architecture – SmartDoc v1.1
 
-Technical overview. For the full architecture, see [SMARTDOC-ADD-001] (internal document).
+Technical overview. 
 
 ---
 
