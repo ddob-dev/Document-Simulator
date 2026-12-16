@@ -224,9 +224,129 @@ $bytes  # should be: 239 187 191 (UTF-8 BOM)
 
 ---
 
-## 5. Benchmark
+## 5. IMAP fetch (`invoicebot fetch`)
 
-### 5.1 `pytest -m slow` reports `Ollama not available`
+### 5.1 `IMAP not configured`
+
+
+✗ IMAP    not configured (see docs/SETUP_GMAIL.md)
+
+
+**Cause:** `imap.user` is empty in `config/config.yaml`.
+
+**Solution:** follow [SETUP_GMAIL.md](SETUP_GMAIL.md).
+
+### 5.2 `IMAP password not found in environment variable`
+
+```
+FetchError: IMAP password not found in environment variable
+`SMARTDOC_IMAP__PASSWORD`. Add it to .env or export it.
+```
+
+**Cause:** the env var is not set in the current PowerShell session.
+
+**Solution:**
+- **Persistent:** add `SMARTDOC_IMAP__PASSWORD=xxxxxxxx` to `.env` in the project root
+- **Temporary:** `$env:SMARTDOC_IMAP__PASSWORD = "xxxxxxxx"` in PowerShell
+- **Check:** `Get-Content .env | Select-String IMAP` or `$env:SMARTDOC_IMAP__PASSWORD`
+
+### 5.3 `IMAP connection/login failed: ...`
+
+**Common causes:**
+
+| Error | Cause | Solution |
+|---|---|---|
+| `AUTHENTICATIONFAILED` | Wrong password, or regular password instead of App Password | Regenerate App Password (see SETUP_GMAIL.md); ensure no spaces |
+| `unsupported operand type(s) for \|` | Old imap-tools version | `pip install --upgrade "imap-tools>=1.7"` |
+| `Timeout` | Wrong host/port or firewall | Verify `imap.host` and `imap.port` (993 for IMAPS) |
+| `Folder not found` | Wrong `imap.folder` | Check the exact folder name in your email client |
+
+### 5.4 `No PDF attachments` / all emails skipped
+
+**Cause:** filters are too strict.
+
+**Solution:** in `config.yaml`:
+- Set `filter_from: []` (accept all senders)
+- Set `filter_subject_contains: []` (accept all subjects)
+- Re-run `invoicebot fetch --dry-run` to see what matches
+
+### 5.5 Duplicates not skipped
+
+**Cause:** the PDF content changed between runs (even 1 byte makes a new SHA-256).
+
+**Check:** look at `processed/` and `review/` for `doc_id`; two PDFs with the
+same invoice but slightly different bytes will both be processed.
+
+**Solution:** this is expected behavior. If duplicates slip through,
+re-run `invoicebot process inbox` (idempotent) and then move duplicates
+manually.
+
+---
+
+## 6. Google Sheets export (`invoicebot export --format gsheets`)
+
+### 6.1 `Google Sheets not configured`
+
+```
+GSheetsError: Google Sheets not configured. Set `gsheets.spreadsheet_id` ...
+```
+
+**Cause:** `gsheets.spreadsheet_id` is empty in `config/config.yaml`.
+
+**Solution:** follow [SETUP_GOOGLE_SHEETS.md](SETUP_GOOGLE_SHEETS.md).
+
+### 6.2 `Service account JSON not found`
+
+```
+GSheetsError: Service account JSON not found: config/gsheets_service_account.json
+```
+
+**Cause:** the JSON key was not downloaded or is in the wrong location.
+
+**Solution:** in Google Cloud Console → IAM → Service accounts → your account
+→ Keys → Add Key → JSON. Save the file to `config/gsheets_service_account.json`.
+
+### 6.3 `Cannot connect to Google Sheets: ... 403 ...`
+
+**Cause:** the sheet is not shared with the service account email.
+
+**Solution:**
+1. Open `config/gsheets_service_account.json` and copy `client_email`
+   (e.g. `smartdoc-exporter@smartdoc-123456.iam.gserviceaccount.com`)
+2. In Google Sheets → Share → paste the email → Editor permission
+3. Re-run `invoicebot export --format gsheets --gsheets-dry-run` to verify
+
+### 6.4 `Spreadsheet not found`
+
+**Cause:** wrong `spreadsheet_id` in `config.yaml`.
+
+**Solution:** copy the ID from the Google Sheets URL:
+```
+https://docs.google.com/spreadsheets/d/THIS_IS_THE_ID/edit
+```
+
+### 6.5 Worksheet `Invoices` / `Line Items` missing
+
+**Cause:** old SmartDoc tried to open an existing worksheet by name.
+
+**Solution:** SmartDoc v1.1 **auto-creates** missing worksheets.
+If creation fails, check that the service account has Editor permission
+on the spreadsheet.
+
+### 6.6 Existing data is overwritten
+
+**Cause:** default mode overwrites.
+
+**Solution:** use `--gsheets-append` to keep existing rows:
+```powershell
+invoicebot export --format gsheets --gsheets-append
+```
+
+---
+
+## 7. Benchmark
+
+### 7.1 `pytest -m slow` reports `Ollama not available`
 
 This is **expected** if Ollama isn't running or the model isn't loaded. Tests are skipped (skipif).
 
@@ -237,7 +357,7 @@ ollama pull qwen2.5:7b
 pytest -m slow
 ```
 
-### 5.2 Benchmark drops below 90%
+### 7.2 Benchmark drops below 90%
 
 **Possible causes:**
 - Smaller model (e.g. 3B) → use 7B
@@ -249,7 +369,7 @@ pytest -m slow
 
 ---
 
-## 6. What if nothing helps
+## 8. What if nothing helps
 
 1. **Clean everything and start over:**
    ```powershell
@@ -273,6 +393,3 @@ pytest -m slow
 
 ---
 
-## Contact
-
-For help: (enter contact)
