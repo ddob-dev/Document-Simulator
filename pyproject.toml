@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "invoicebot"
-version = "0.1.2"
+version = "0.1.1"
 description = "SmartDocSimulator – local AI assistant for invoice processing"
 readme = "README.md"
 requires-python = ">=3.11"
