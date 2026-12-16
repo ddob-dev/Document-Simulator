@@ -1,4 +1,4 @@
-# User Guide – Smart Document Simulator v1.0
+# User Guide – SmartDoc v1.0
 
 For **accountants and administrators**. No technical knowledge required.
 
@@ -34,6 +34,74 @@ Open PowerShell in the SmartDoc folder and run:
 
 All critical items must be **green ✓**. If anything is red, see [TROUBLESHOOTING](TROUBLESHOOTING.md).
 
+## Fetching invoices from Gmail (v1.1)
+
+If your invoices arrive by email, SmartDoc can download them directly
+from Gmail, so you don't have to copy PDFs into `inbox/` manually.
+
+### One-time setup
+
+1. Create a Gmail **App Password** – see [SETUP_GMAIL.md](SETUP_GMAIL.md)
+2. In `config/config.yaml`, set `imap.user` to your Gmail address
+3. In `.env`, add `SMARTDOC_IMAP__PASSWORD=your-app-password`
+4. Create a Gmail label `Processed` (used to archive fetched emails)
+5. Verify with `.\run.ps1 doctor` – IMAP section must be green ✓
+
+### Daily use
+
+```powershell
+# See what would be fetched (nothing actually downloaded)
+.\run.ps1 fetch --limit 10 --dry-run
+
+# Fetch AND process in one step
+.\run.ps1 fetch --limit 10 --auto-process
+```
+
+SmartDoc will:
+- Download only **PDF attachments** from matching emails
+- Skip invoices that were already processed (idempotent)
+- Mark fetched emails as read and move them to the `Processed` label
+
+To filter only certain senders, set `imap.filter_from` in `config.yaml`,
+e.g. `["supplier@example.com", "billing@another.si"]`.
+
+---
+
+## Exporting to Google Sheets (v1.1)
+
+Instead of emailing an Excel file, you can push results directly to a
+shared Google Sheet.
+
+### One-time setup
+
+1. Create a Google Cloud project and a service account – see
+   [SETUP_GOOGLE_SHEETS.md](SETUP_GOOGLE_SHEETS.md)
+2. Save the JSON key to `config/gsheets_service_account.json`
+3. Create a Google Sheet with two tabs: `Invoices` and `Line Items`
+4. Share the sheet with the service account email (Editor permission)
+5. In `config/config.yaml`, set `gsheets.spreadsheet_id`
+6. Verify with `.\run.ps1 doctor` – GSheets section must be green ✓
+
+### Daily use
+
+```powershell
+# Dry run – show what would be sent
+.\run.ps1 export --format gsheets --gsheets-dry-run
+
+# Live export (overwrites both tabs)
+.\run.ps1 export --format gsheets
+
+# Append (keeps existing rows, adds new ones at bottom)
+.\run.ps1 export --format gsheets --gsheets-append
+
+# All formats at once (Excel + CSV + GSheets)
+.\run.ps1 export --format all
+```
+
+The `Invoices` and `Line Items` tabs use **the same column structure as
+the Excel export**, so anyone looking at the Excel file will see the
+same layout in Google Sheets.
+
 ---
 
 ## Daily workflow
@@ -57,7 +125,7 @@ You'll see progress – takes **~15–40 seconds per document**.
 At the end you get a summary:
 
 ```
-📄 Processed 12 PDF(s)
+ Processed 12 PDF(s)
 ┌────────────────────┬─────────┬──────┬────────────┬────────────────┬────────┐
 │ File               │ Method  │ LLM  │ Validation │ Invoice#       │ Gross  │
 ├────────────────────┼─────────┼──────┼────────────┼────────────────┼────────┤
@@ -83,7 +151,7 @@ Errors:       0
 You'll see a table of documents SmartDoc couldn't read reliably:
 
 ```
-📋 2 document(s) awaiting review
+ 2 document(s) awaiting review
 ┌──────────────────┬───────────────┬───────────────┬────────┬───────┐
 │ Doc ID           │ Invoice#      │ Vendor        │ Gross  │ Conf. │
 ├──────────────────┼───────────────┼───────────────┼────────┼───────┤
@@ -188,7 +256,3 @@ Simply delete the folders `processed/`, `review/`, `rejected/`, `output/`, `logs
 3. Look at the last lines in `logs/smartdoc.log`
 
 ---
-
-## Contact
-
-For questions or suggestions: (enter contact)
