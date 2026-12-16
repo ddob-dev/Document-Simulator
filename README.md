@@ -1,4 +1,4 @@
-# Smart Document Simulator (invoicebot)
+# SmartDocSimulator (invoicebot)
 
 > **Local AI assistant for automated PDF invoice processing** – reads digital and scanned PDFs, extracts key data with a local LLM (Qwen 2.5), validates it, and exports to Excel/CSV.
 
@@ -10,16 +10,17 @@
 
 ---
 
-## > Features (v1.0)
+## > Features (v1.1)
 
--  **PDF reading** – digital (pypdf) and scanned (Tesseract OCR, `slv+eng`)
--  **LLM extraction** – Qwen 2.5 7B via Ollama, structured JSON with Pydantic schema
--  **Validation** – 6 business rules, confidence score, automatic review routing
--  **Review workflow** – low-confidence documents go to `review/`, manual approve/reject
--  **Export** – Excel (2 sheets: `Invoices` + `Line Items`) and CSV (UTF-8 BOM, `;` delimiter)
--  **Benchmark** – measure field-by-field accuracy on generated invoices
--  **Simulator** – generate synthetic invoices with fictional `TI` (test-id) tax IDs and IBANs, plus ground-truth JSON
--  **Privacy** – everything local, no external calls
+- **PDF reading** – digital (pypdf) and scanned (Tesseract OCR, `slv+eng`)
+- **LLM extraction** – Qwen 2.5 7B via Ollama, structured JSON with Pydantic schema
+- **Validation** – 6 business rules, confidence score, automatic review routing
+- **Review workflow** – low-confidence documents go to `review/`, manual approve/reject
+- **Export** – Excel (2 sheets: `Invoices` + `Line Items`), CSV (UTF-8 BOM, `;` delimiter) **or Google Sheets** (live)
+- **IMAP fetch** – download PDF attachments from a Gmail/IMAP inbox into `inbox/` (idempotent, filterable)
+- **Benchmark** – measure field-by-field accuracy on generated invoices
+- **Simulator** – generate synthetic invoices with fictional `TI` (test-id) tax IDs and IBANs, plus ground-truth JSON
+- **Privacy** – everything local by default, no external calls; IMAP/GSheets are explicit opt-ins
 
 > **Note:** Synthetic invoices use a **fictional** country code `TI` for
 > tax IDs and IBANs, so generated demo data cannot be mistaken for real
@@ -123,6 +124,38 @@ invoicebot process inbox --force
 invoicebot process inbox --dry-run
 ```
 
+### Fetch from IMAP (v1.1)
+
+```powershell
+# 1. Configure Gmail App Password (see docs/SETUP_GMAIL.md)
+#    Add to .env: SMARTDOC_IMAP__PASSWORD=xxxxxxxxxxxxxxxx
+
+# 2. Verify
+invoicebot doctor | Select-String "IMAP"
+
+# 3. Dry run – list emails that would be fetched
+invoicebot fetch --limit 5 --dry-run
+
+# 4. Fetch + process in one step
+invoicebot fetch --limit 5 --auto-process
+```
+
+### Export to Google Sheets (v1.1)
+
+```powershell
+# 1. Configure service account (see docs/SETUP_GOOGLE_SHEETS.md)
+#    Add spreadsheet_id to config.yaml
+
+# 2. Dry run – prepare rows, don't send
+invoicebot export --format gsheets --gsheets-dry-run
+
+# 3. Live export (overwrites worksheets)
+invoicebot export --format gsheets
+
+# 4. All formats at once
+invoicebot export --format all
+```
+
 ### Review
 
 ```powershell
@@ -177,7 +210,22 @@ smartdoc/
 │   ├── config.yaml
 │   ├── prompts/          ← LLM prompts
 │   └── fonts/            ← TTF fonts (DejaVuSans)
-└── src/invoicebot/       ← Python package
+├── src/invoicebot/
+│   ├── cli.py
+│   ├── config.py
+│   ├── logging.py
+│   ├── fetchers/         ← v1.1: IMAP email fetch
+│   │   ├── __init__.py
+│   │   └── imap_fetcher.py
+│   ├── extractors/
+│   ├── validators/
+│   ├── exporters/
+│   │   ├── _common.py    ← v1.1: shared row logic
+│   │   ├── excel.py
+│   │   ├── csv.py
+│   │   └── gsheets.py    ← v1.1: Google Sheets
+│   ├── simulator/
+│   └── utils/
 ```
 
 Each processed document gets a **JSON record** in `processed/` or `review/`:
@@ -217,6 +265,35 @@ Format: `SMARTDOC_<SECTION>__<FIELD>` (double underscore for nesting).
 3. `.env` file
 4. `config/config.yaml`
 5. Defaults in code
+
+```markdown
+### IMAP and Google Sheets (v1.1, optional)
+
+```yaml
+# config/config.yaml – IMAP (see docs/SETUP_GMAIL.md)
+imap:
+  host: "imap.gmail.com"
+  port: 993
+  user: "your.email@gmail.com"
+  password_env: "SMARTDOC_IMAP__PASSWORD"
+  folder: "INBOX"
+  processed_folder: "Processed"
+  filter_from: []
+  filter_subject_contains: ["invoice", "račun", "rechnung"]
+  mark_as_read: true
+
+# config/config.yaml – Google Sheets (see docs/SETUP_GOOGLE_SHEETS.md)
+gsheets:
+  credentials_path: "config/gsheets_service_account.json"
+  spreadsheet_id: ""
+  worksheet_invoices: "Invoices"
+  worksheet_lines: "Line Items"
+```
+
+```dotenv
+# .env
+SMARTDOC_IMAP__PASSWORD=your-app-password
+```
 
 ---
 
@@ -269,6 +346,10 @@ See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 - [Troubleshooting](docs/TROUBLESHOOTING.md) – common issues
 - [CHANGELOG](CHANGELOG.md) – versions
 - [Prompts](examples/sample_prompts.md) – how to customize the LLM
+- [Gmail setup](docs/SETUP_GMAIL.md) – IMAP App Password
+- [Google Sheets setup](docs/SETUP_GOOGLE_SHEETS.md) – service account
+- [v1.1 Charter](docs/CHARTER_v1.1.md) – scope and decisions
+- [v1.1 Architecture](docs/ADD_v1.1.md) – technical design
 
 ---
 
@@ -318,21 +399,30 @@ For 50 PDFs: **~10–20 min** (CPU) or **~1–2 min** (GPU).
 
 ## > Roadmap
 
-### > v1.0 (MVP – current)
+### v1.0 (MVP)
 - Simulator, PDF reading, OCR, LLM extraction
 - Validation, review workflow
 - Excel + CSV export
 - Benchmark
 
-### <> v1.1 (planned)
-- Parallel processing
-- IMAP email import
-- Google Sheets export
+### v1.1 (current) – "Automated & Connected"
+- IMAP email import (`invoicebot fetch`) – Gmail ready
+- Google Sheets export (`invoicebot export --format gsheets`)
+- Fictional `TI` country code for simulator data (public-release safety)
+- LLM instance reuse + warm-up (code quality)
+- Full English translation
 
-### <> v2.0 (planned)
+### v1.2 (planned)
+- Contracts support (new document type)
+- Linux/macOS support
+
+### v2.0 (planned)
 - Web UI (FastAPI + React)
 - Accounting software integrations
-- Contracts support
+- Parallel processing (revisit)
+
+### Backlog
+- Parallel processing – Ollama `OLLAMA_NUM_PARALLEL` benefits are hardware-dependent; moved out of v1.1
 
 ---
 
