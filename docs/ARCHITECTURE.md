@@ -1,4 +1,4 @@
-# Architecture – SmartDoc v1.1
+# Architecture – Smart Document Simulator v1.1
 
 Technical overview. 
 
