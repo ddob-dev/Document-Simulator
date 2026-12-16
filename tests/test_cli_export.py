@@ -87,8 +87,8 @@ def test_export_both_default(tmp_path: Path, monkeypatch):
     result = runner.invoke(app, ["export"])
     assert result.exit_code == 0, result.output
 
-    xlsx = list((root / "output").glob("racuni_*.xlsx"))
-    csv_f = list((root / "output").glob("racuni_*.csv"))
+    xlsx = list((root / "output").glob("invoices_*.xlsx"))
+    csv_f = list((root / "output").glob("invoices_*.csv"))
     assert len(xlsx) == 1
     assert len(csv_f) == 1
 
@@ -171,3 +171,49 @@ def test_export_custom_name_and_dir(tmp_path: Path, monkeypatch):
     )
     assert result.exit_code == 0, result.output
     assert (root / "myout" / "custom.csv").exists()
+
+# added for gsheet testing
+def test_export_format_gsheets_dry_run(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root = Path.cwd()
+    _write_record(root, "processed", "aaa111", "RAC-2025-0001")
+
+    from unittest.mock import patch as _patch
+    from invoicebot.exporters import GSheetsResult
+
+    fake = GSheetsResult(
+        invoices_written=1,
+        lines_written=1,
+        spreadsheet_url="https://docs.google.com/spreadsheets/d/FAKE",
+    )
+    with _patch("invoicebot.cli.export_to_gsheets", return_value=fake) as mock:
+        result = runner.invoke(
+            app, ["export", "--format", "gsheets", "--gsheets-dry-run"]
+        )
+
+    assert result.exit_code == 0, result.output
+    mock.assert_called_once()
+    assert "GSheets" in result.output
+
+
+def test_export_format_all(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    root = Path.cwd()
+    _write_record(root, "processed", "aaa111", "RAC-2025-0001")
+
+    from unittest.mock import patch as _patch
+    from invoicebot.exporters import GSheetsResult
+
+    fake = GSheetsResult(
+        invoices_written=1,
+        lines_written=1,
+        spreadsheet_url="https://docs.google.com/spreadsheets/d/FAKE",
+    )
+    with _patch("invoicebot.cli.export_to_gsheets", return_value=fake):
+        result = runner.invoke(app, ["export", "--format", "all"])
+
+    assert result.exit_code == 0, result.output
+    # All three formats should appear in output
+    assert "Excel" in result.output
+    assert "CSV" in result.output
+    assert "GSheets" in result.output
