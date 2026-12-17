@@ -52,3 +52,9 @@ imap:
   filter_from: []
   filter_subject_contains: ["invoice", "račun", "rechnung"]
   mark_as_read: true
+
+gsheets:
+  credentials_path: "config/gsheets_service_account.json"
+  spreadsheet_id: ""
+  worksheet_invoices: "Invoices"
+  worksheet_lines: "Line Items"
