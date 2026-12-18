@@ -1,4 +1,4 @@
-"""Extraction audit record – wraps an Invoice with pipeline metadata."""
+"""Extraction audit record – wraps an Invoice or Contract with pipeline metadata."""
 
 from __future__ import annotations
 
@@ -7,16 +7,27 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .contract import Contract
 from .invoice import Invoice
 
 
 class ExtractionRecord(BaseModel):
-    """Full audit record for one processed document."""
+    """Full audit record for one processed document.
+
+    For invoices: ``doc_type="invoice"``, ``invoice`` set, ``contract=None``.
+    For contracts: ``doc_type="contract"``, ``contract`` set, ``invoice=None``.
+
+    Backwards compat: v1.1 records without ``doc_type`` are treated as
+    ``doc_type="invoice"`` (Pydantic default).
+    """
 
     # Identity
     doc_id: str
     source_path: str
     processed_at: datetime
+
+    # Document type (v1.2+) – additive, defaults to invoice for old records
+    doc_type: Literal["invoice", "contract"] = "invoice"
 
     # Pipeline info
     text_method: Literal["digital", "ocr"]
@@ -24,8 +35,9 @@ class ExtractionRecord(BaseModel):
     model: str
     prompt_version: str
 
-    # Extracted data
-    invoice: Invoice
+    # Extracted data – exactly one is populated
+    invoice: Invoice | None = None
+    contract: Contract | None = None
 
     # Quality
     confidence: float = Field(ge=0.0, le=1.0)
