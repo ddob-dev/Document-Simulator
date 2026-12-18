@@ -11,7 +11,7 @@ from pathlib import Path
 from loguru import logger
 from pydantic import ValidationError
 
-from invoicebot.models import Invoice
+from invoicebot.models import Contract, Invoice
 
 try:
     from langchain_core.messages import HumanMessage, SystemMessage
@@ -321,5 +321,148 @@ def extract_invoice(
 
     raise LLMExtractionError(
         f"LLM extraction failed after {len(attempts)} attempts. "
+        f"Last error: {type(last_error).__name__}: {last_error}"
+    )
+
+
+
+# ---------------------------------------------------------------- contract extraction
+
+
+@dataclass
+class ContractResult:
+    """Result of contract extraction (mirror of LLMResult)."""
+
+    contract: Contract
+    raw_response: str
+    model: str
+    prompt_version: str
+    duration_ms: int
+    retries: int
+    fallback_used: bool
+    temperature: float
+
+
+def extract_contract(
+    text: str,
+    *,
+    base_url: str = "http://localhost:11434",
+    model: str = "qwen2.5:7b",
+    temperature: float = 0.0,
+    num_ctx: int = 8192,
+    timeout_s: int = 120,
+    keep_alive: str = DEFAULT_KEEP_ALIVE,
+    prompt_path: Path = Path("config/prompts/contract_v1.0.txt"),
+    fallback_prompt_path: Path = Path("config/prompts/contract_simple.txt"),
+    min_text_chars: int = 50,
+    llm=None,
+) -> ContractResult:
+    """Extract a Contract from raw text using an Ollama-hosted LLM.
+
+    Mirrors ``extract_invoice`` but parses into ``Contract`` and uses
+    contract prompts (``contract_v1.0.txt`` + ``contract_simple.txt``).
+    Same retry strategy (temp 0.0 → 0.1 → fallback prompt).
+    """
+    if ChatOllama is None:
+        raise LLMExtractionError(
+            "langchain-ollama not installed. Run: pip install langchain-ollama"
+        )
+
+    if not text or len(text.strip()) < min_text_chars:
+        raise LLMExtractionError(
+            f"Input text too short for LLM: {len(text) if text else 0} chars "
+            f"(min {min_text_chars})"
+        )
+
+    if llm is None:
+        if not is_ollama_available(base_url):
+            raise OllamaUnavailableError(
+                f"Ollama not reachable at {base_url}. Start it with 'ollama serve'."
+            )
+
+    main_prompt = _load_prompt(prompt_path)
+    fallback_prompt: str | None = None
+    if fallback_prompt_path.exists():
+        fallback_prompt = _load_prompt(fallback_prompt_path)
+
+    def _build(attempt_temp: float):
+        if llm is not None:
+            current = getattr(llm, "temperature", None)
+            if current is not None and float(current) == float(attempt_temp):
+                return llm
+            try:
+                return llm.model_copy(update={"temperature": attempt_temp})
+            except Exception:
+                return create_llm(
+                    base_url=base_url, model=model, temperature=attempt_temp,
+                    num_ctx=num_ctx, timeout_s=timeout_s, keep_alive=keep_alive,
+                )
+        return create_llm(
+            base_url=base_url, model=model, temperature=attempt_temp,
+            num_ctx=num_ctx, timeout_s=timeout_s, keep_alive=keep_alive,
+        )
+
+    attempts: list[tuple[str, str, float, bool]] = [
+        ("main",       main_prompt,    temperature, False),
+        ("main-retry", main_prompt,    0.1,         False),
+    ]
+    if fallback_prompt:
+        attempts.append(("fallback", fallback_prompt, 0.0, True))
+
+    last_error: Exception | None = None
+    raw_response = ""
+    model_name = model if llm is None else getattr(llm, "model", model)
+
+    for retries, (label, template, temp, is_fallback) in enumerate(attempts):
+        try:
+            attempt_llm = _build(temp)
+            user_prompt = _render_prompt(template, text)
+            logger.debug(
+                "LLM contract attempt: {} (temp={}, model={})",
+                label, temp, model_name,
+            )
+
+            start = time.monotonic()
+            raw_response = _call_llm(attempt_llm, _SYSTEM_PROMPT, user_prompt)
+            duration_ms = int((time.monotonic() - start) * 1000)
+
+            data = _extract_json_object(raw_response)
+            contract = Contract(**data)
+
+            logger.info(
+                "LLM extraction OK ({}, {}): contract={}, value={}, {} ms",
+                label, model_name,
+                contract.contract_number, contract.contract_value, duration_ms,
+            )
+
+            return ContractResult(
+                contract=contract,
+                raw_response=raw_response,
+                model=model_name,
+                prompt_version=prompt_path.stem + (
+                    "_fallback" if is_fallback else ""
+                ),
+                duration_ms=duration_ms,
+                retries=retries,
+                fallback_used=is_fallback,
+                temperature=temp,
+            )
+
+        except (json.JSONDecodeError, ValueError, ValidationError) as exc:
+            last_error = exc
+            logger.warning(
+                "LLM contract attempt {} failed (parse/validate): {}", label, exc
+            )
+            continue
+        except Exception as exc:
+            last_error = exc
+            logger.warning(
+                "LLM contract attempt {} failed (unexpected): {}: {}",
+                label, type(exc).__name__, exc,
+            )
+            continue
+
+    raise LLMExtractionError(
+        f"Contract LLM extraction failed after {len(attempts)} attempts. "
         f"Last error: {type(last_error).__name__}: {last_error}"
     )
