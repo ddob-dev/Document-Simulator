@@ -141,13 +141,17 @@ def _remove_stale(old_dir: Path, doc_id: str) -> None:
 
 @app.command()
 def simulate(
-    count: int = typer.Option(50, "--count", "-n", help="Number of invoices to generate."),
+    count: int = typer.Option(50, "--count", "-n", help="Number of documents to generate."),
     out: Path = typer.Option(Path("simulated"), "--out", "-o", help="Output directory."),
     seed: int = typer.Option(42, "--seed", "-s", help="Random seed (deterministic)."),
     with_scans: bool = typer.Option(False, "--with-scans", help="Also generate scanned PDFs."),
-    template: str = typer.Option("mixed", "--template", "-t", help="A, B, C or 'mixed'."),
+    template: str = typer.Option("mixed", "--template", "-t", help="A, B, C or 'mixed' (applies to invoices)."),
+    doc_type: str = typer.Option(
+        "invoice", "--doc-type",
+        help="invoice | contract | mixed (mixed alternates inv, con, inv, ...).",
+    ),
 ) -> None:
-    """Generate synthetic invoice PDFs + ground-truth JSON."""
+    """Generate synthetic invoice/contract PDFs + ground-truth JSON."""
     _bootstrap()
     if count < 1:
         console.print("[red]✗ --count must be >= 1[/red]")
@@ -155,16 +159,22 @@ def simulate(
     if template != "mixed" and template not in {"A", "B", "C"}:
         console.print("[red]✗ --template must be A, B, C or 'mixed'[/red]")
         raise typer.Exit(code=2)
+    if doc_type not in {"invoice", "contract", "mixed"}:
+        console.print("[red]✗ --doc-type must be invoice, contract or mixed[/red]")
+        raise typer.Exit(code=2)
 
-    with console.status(f"[cyan]Generating {count} invoices…[/cyan]"):
-        manifest = generate(count=count, out_dir=out, seed=seed,
-                            with_scans=with_scans, template=template)
-    logger.info("Simulator generated {} invoices into {}", count, out)
+    with console.status(f"[cyan]Generating {count} {doc_type} document(s)…[/cyan]"):
+        manifest = generate(
+            count=count, out_dir=out, seed=seed,
+            with_scans=with_scans, template=template, doc_type=doc_type,
+        )
+    logger.info("Simulator generated {} documents into {}", count, out)
 
-    t = Table(title=f"✅ Generated {manifest['count']} invoices")
+    t = Table(title=f"✅ Generated {manifest['count']} document(s)")
     t.add_column("Info", style="cyan")
     t.add_column("Value")
     t.add_row("Output dir",   str(out.resolve()))
+    t.add_row("Doc type",     doc_type)
     t.add_row("Seed",         str(seed))
     t.add_row("Template",     template)
     t.add_row("With scans",   "yes" if with_scans else "no")
