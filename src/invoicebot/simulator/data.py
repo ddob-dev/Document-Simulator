@@ -107,3 +107,60 @@ def random_item(rng: random.Random) -> dict:
 
 
 ITEM_DESCRIPTIONS = _ITEM_DESCRIPTIONS  # exported for tests
+
+
+
+# ---------------------------------------------------------------- contract pools
+
+
+_CONTRACT_TYPES = [
+    "service",
+    "sale",
+    "lease",
+    "mandate",
+    "maintenance",
+]
+
+_OBLIGATIONS_POOL = [
+    "Monthly reporting by the 5th of each month",
+    "Availability 24/7 with 99.9% uptime",
+    "Data confidentiality and GDPR compliance",
+    "Respond to support requests within 4 hours",
+    "Deliver quarterly performance reviews",
+    "Maintain professional liability insurance",
+    "Provide training for customer staff",
+    "Comply with all applicable safety regulations",
+    "Notify customer of any incidents within 24 hours",
+    "Keep detailed records for audit purposes",
+    "Deliver deliverables within agreed deadlines",
+    "Assign a dedicated account manager",
+    "Provide documentation for all processes",
+    "Ensure subcontractors adhere to this agreement",
+    "Refrain from disclosing confidential information",
+]
+
+_TERMINATION_POOL = [
+    "30 days written notice by either party",
+    "60 days written notice by either party",
+    "90 days written notice by either party",
+    "Immediate termination for material breach",
+    "Termination upon 30 days notice with cause",
+    "Automatic renewal unless 60 days notice given",
+    "Termination for insolvency or bankruptcy of either party",
+]
+
+
+def random_contract_extras(rng: random.Random) -> dict:
+    """Generate random contract-specific fields."""
+    return {
+        "contract_type": rng.choice(_CONTRACT_TYPES),
+        "key_obligations": rng.sample(
+            _OBLIGATIONS_POOL, k=rng.randint(3, 6)
+        ),
+        "termination_terms": rng.choice(_TERMINATION_POOL),
+    }
+
+
+CONTRACT_TYPES = _CONTRACT_TYPES
+OBLIGATIONS_POOL = _OBLIGATIONS_POOL
+TERMINATION_POOL = _TERMINATION_POOL
