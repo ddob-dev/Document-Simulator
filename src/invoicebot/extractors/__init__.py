@@ -1,10 +1,12 @@
 """Extractors for PDF text, OCR and LLM-based extraction."""
 
 from .llm_extractor import (
+    ContractResult,
     LLMExtractionError,
     LLMResult,
     OllamaUnavailableError,
     create_llm,
+    extract_contract,
     extract_invoice,
     has_model,
     is_ollama_available,
@@ -32,6 +34,8 @@ __all__ = [
     # LLM
     "extract_invoice",
     "LLMResult",
+    "extract_contract",
+    "ContractResult",
     "LLMExtractionError",
     "OllamaUnavailableError",
     "is_ollama_available",
