@@ -6,6 +6,130 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · [SemVer](htt
 
 ---
 
+## [1.1.0] – 2026-12-18
+
+### Release: Automated & Connected
+
+Fetch invoices directly from Gmail, export to Google Sheets, and cleaner LLM handling.
+
+All v1.0 commands continue to work unchanged (100 % backwards compatible).
+
+#### Added
+
+**Feature B – IMAP email import (`invoicebot fetch`)**
+- New command: `invoicebot fetch` with flags `--limit`, `--folder`, `--dry-run`, `--auto-process`, `--no-mark-read`, `--no-move`
+- New package: `src/invoicebot/fetchers/imap_fetcher.py` using `imap-tools>=1.7`
+- Downloads PDF attachments from an IMAP folder into `inbox/`
+- Filters: `imap.filter_from` (sender list), `imap.filter_subject_contains` (subject keywords)
+- Marks emails as read + moves them to `imap.processed_folder` (auto-created)
+- **Idempotent** via SHA-256 of PDF content (matches pipeline `doc_id`)
+- **Password never in config** – read from env var (`SMARTDOC_IMAP__PASSWORD`)
+- **`--auto-process`** flag runs `process inbox` immediately after fetch
+- 3-stage subject-filter fallback for compatibility across imap-tools versions:
+  `OR(...)` → `|` operator → client-side filtering
+- `doctor` extended: IMAP host/port, password presence, live connection, folder list
+
+**Feature C – Google Sheets export (`invoicebot export --format gsheets`)**
+- New module: `src/invoicebot/exporters/gsheets.py` using `gspread>=6.0` + `google-auth>=2.30`
+- Two worksheets: `Invoices` (headers) and `Line Items` (line items, FK via `doc_id`)
+- **Same column order as Excel** – enforced by shared `exporters/_common.py`
+- Authentication: **service account JSON** (path in `config.yaml`), no OAuth browser flow
+- `--gsheets-dry-run` – build rows, print summary, don't call API
+- `--gsheets-append` – append to existing data (default: overwrite)
+- Auto-creates missing worksheets, freezes first row
+- `export --format` now accepts: `excel | csv | gsheets | both | all`
+  - `both` = Excel + CSV (default, unchanged from v1.0)
+  - `all` = Excel + CSV + GSheets
+- `doctor` extended: credentials file, service account email, live connection, worksheet list
+
+**Shared exporter infrastructure**
+- New `src/invoicebot/exporters/_common.py` – row-building logic used by both Excel and GSheets
+- Guarantees identical column structure between the two outputs
+
+#### Changed
+
+**Fictional country code `TI` for simulator data** (public-release safety)
+- Simulator now generates **fictional** `TI` country code for VAT IDs and IBANs
+  instead of `SI`. Generated demo data cannot be mistaken for real Slovenian
+  documents. Check-digit algorithms are preserved (VAT mod-11, IBAN mod-97),
+  so all generated IDs remain internally consistent.
+- Function names renamed in `simulator/validators.py`:
+  - `generate_si_vat` → `generate_ti_vat`
+  - `validate_si_vat` → `validate_ti_vat`
+  - `generate_si_iban` → `generate_ti_iban`
+  - `validate_si_iban` → `validate_ti_iban`
+- Payment reference prefix: `SI00` → `TI00`
+- IBAN country numeric expansion: `281800` (SI) → `291800` (TI: T=29, I=18)
+- Tests, prompts, and docs updated accordingly
+- **Slovenian proper nouns remain unchanged** (city names, streets, `d.o.o.`, etc.)
+
+**Default export filename**
+- `racuni_<timestamp>.xlsx/.csv` → **`invoices_<timestamp>.xlsx/.csv`**
+  (from the earlier English translation pass)
+
+#### Performance (Feature A' – LLM instance reuse)
+
+- `extract_invoice()` now accepts an optional `llm=` parameter
+- `process` and `benchmark` build a single `ChatOllama` instance per batch
+  via `create_llm()` (with explicit `keep_alive="30m"`)
+- `process` performs an explicit `warm_up_llm()` before processing; visible
+  in the summary as `LLM warm-up: N ms`
+
+**Measured impact** (benchmark: 5 invoices, seed 7, CPU-only, Windows):
+
+| Metric | v1.0 | v1.1 | Delta |
+|---|---|---|---|
+| avg ms/invoice | 3 576 | 3 534 | −1.2 % |
+| total time | 17.9 s | 17.7 s | −0.2 s |
+
+**Interpretation:** < 5 % improvement. Ollama keeps the model loaded for 5 min
+by default, so there is no cold-start overhead to eliminate in typical batch
+runs. **A' is shipped as a code-quality improvement** (cleaner API, explicit
+`keep_alive`, visible warm-up), not as a measurable throughput optimization.
+
+#### Dependencies
+
+- `imap-tools>=1.7` (Feature B)
+- `gspread>=6.0`, `google-auth>=2.30` (Feature C)
+
+#### Security
+
+- IMAP password: **env var only** (`SMARTDOC_IMAP__PASSWORD`), never in `config.yaml`
+- Google service account JSON: `config/gsheets_service_account.json` in `.gitignore`
+- Logs sanitized: no passwords, tokens, email addresses, or message contents
+- Both features are **opt-in**: default config has `imap.user: ""` and `gsheets.spreadsheet_id: ""` – the tool stays 100 % local until enabled
+
+#### Tests
+
+- **155 fast tests passing** (3 slow E2E tests deselected when `-m "not slow"`)
+- New test files: `test_imap_fetcher.py` (13 tests), `test_cli_fetch.py` (3 tests), `test_gsheets_exporter.py` (8 tests)
+- 2 new CLI export tests: `test_export_format_gsheets_dry_run`, `test_export_format_all`
+
+#### Documentation
+
+- `docs/CHARTER_v1.1.md` – project charter
+- `docs/ADD_v1.1.md` – architecture design document
+- `docs/SETUP_GMAIL.md` – Gmail App Password + IMAP setup
+- `docs/SETUP_GOOGLE_SHEETS.md` – Google Cloud project + service account setup
+- Updated: `README.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md`, `docs/TROUBLESHOOTING.md`
+
+#### Backwards compatibility
+
+- All v1.0 CLI commands, flags, and config keys work unchanged
+- All v1.0 JSON records are valid input for v1.1 (schema unchanged)
+- `extract_invoice()` with no `llm=` parameter behaves as v1.0
+- `invoicebot export` without `--format` behaves as v1.0 (Excel + CSV)
+- `invoicebot export --format excel/csv` works unchanged
+
+#### Known limitations
+
+- **No parallel processing** – moved to backlog (Ollama parallelization increases RAM; CPU-only benefit questionable)
+- IMAP tested against Gmail only; other providers should work via imap-tools but are not covered by CI
+- GSheets export uses `USER_ENTERED` mode – formulas in values would be interpreted; the current schema contains no user-controlled formulas
+- Contracts (new document type) not yet supported
+---
+
+
 ## [1.0.0] – 2026-12-10
 
 ### First stable release – MVP
