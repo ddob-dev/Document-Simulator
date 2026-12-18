@@ -1,0 +1,67 @@
+Extract contract data from the text below and return ONLY a valid JSON object.
+
+HOW TO EXTRACT EACH FIELD:
+
+Header section:
+- contract_number  : value after "Contract number:"
+- contract_date    : date after "Contract date:"       → convert to YYYY-MM-DD
+- effective_date   : date after "Effective date:"      → convert to YYYY-MM-DD
+- end_date         : date after "End date:"            → convert to YYYY-MM-DD
+- contract_type    : value after "Contract type:"      (copy the word verbatim)
+
+Party A section (look for the line "Party A (Supplier):"):
+- party_a_name    : value after "Name:"      in this section
+- party_a_vat_id  : value after "VAT ID:"    in this section
+- party_a_address : value after "Address:"   in this section
+  ⚠ Do NOT use the word "Supplier" as a value. It is a label, not data.
+
+Party B section (look for the line "Party B (Customer):"):
+- party_b_name    : value after "Name:"      in this section
+- party_b_vat_id  : value after "VAT ID:"    in this section
+- party_b_address : value after "Address:"   in this section
+  ⚠ Do NOT use the word "Customer" as a value. It is a label, not data.
+
+Contract Value section:
+- contract_value   : value after "Contract value:" → convert to decimal number with dot
+                     (e.g. remove thousands separators, replace comma with dot)
+- currency         : value after "Currency:"     (default "EUR")
+- payment_terms    : integer after "Payment terms:" (e.g. strip the word "days", return the number only)
+
+Other sections:
+- key_obligations  : all bullet points (• ...) under "Key Obligations", verbatim, as array
+- termination_terms: the paragraph after "Termination Terms" (verbatim)
+
+CRITICAL RULES:
+1. Every output value MUST come from the TEXT below. Do not invent or use labels as data.
+2. If a value is not found in the text, use null.
+3. Dates: "24. 1. 2024" → "2024-01-24" (ISO 8601)
+4. Amounts: "50.187,15" → 50187.15 (dot decimal, no thousands separator, no currency symbol)
+5. payment_terms: integer number of days only ("90 days" → 90, "net 30" → 30)
+6. Output ONLY a JSON object with the exact keys below. No extra fields, no markdown.
+
+JSON OUTPUT SCHEMA:
+{
+  "contract_number": "string or null",
+  "contract_date": "YYYY-MM-DD string or null",
+  "effective_date": "YYYY-MM-DD string or null",
+  "end_date": "YYYY-MM-DD string or null",
+  "party_a_name": "string",
+  "party_a_vat_id": "string or null",
+  "party_a_address": "string or null",
+  "party_b_name": "string",
+  "party_b_vat_id": "string or null",
+  "party_b_address": "string or null",
+  "contract_value": 0.00,
+  "currency": "string (default EUR)",
+  "payment_terms": 0,
+  "contract_type": "string or null",
+  "key_obligations": ["string", "..."],
+  "termination_terms": "string or null"
+}
+
+CONTRACT TEXT:
+---
+{contract_text}
+---
+
+Return ONLY a JSON object, without markdown tags. JSON:

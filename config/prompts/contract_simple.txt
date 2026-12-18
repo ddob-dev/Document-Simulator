@@ -1,0 +1,26 @@
+Extract contract data from the text below. Return ONLY valid JSON.
+
+Rules:
+- Extract EVERY value from the text. Do not use words like "Supplier" or "Customer" as values.
+- Missing → null (never invent).
+
+Key locations in the text:
+- "Contract number:" → contract_number
+- "Contract date:" → contract_date (convert to YYYY-MM-DD)
+- "Effective date:" → effective_date (convert to YYYY-MM-DD)
+- "End date:" → end_date (convert to YYYY-MM-DD)
+- "Contract type:" → contract_type (verbatim)
+- Under "Party A (Supplier):" → party_a_name (after "Name:"), party_a_vat_id, party_a_address
+- Under "Party B (Customer):" → party_b_name (after "Name:"), party_b_vat_id, party_b_address
+- "Contract value:" → contract_value (convert "50.187,15" → 50187.15)
+- "Currency:" → currency
+- "Payment terms:" → payment_terms (integer days)
+- "Key Obligations" bullets → key_obligations array
+- "Termination Terms" paragraph → termination_terms
+
+TEXT:
+---
+{contract_text}
+---
+
+JSON:
