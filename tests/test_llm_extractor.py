@@ -220,3 +220,96 @@ def test_real_extraction_with_ollama():
         assert result.invoice.amount_gross > 0
         assert result.duration_ms > 100
         assert result.model == "qwen2.5:7b"
+
+
+
+# ---------------------------------------------------------------- contract extraction (A3)
+
+
+VALID_CONTRACT = {
+    "contract_number": "CON-2025-0042",
+    "contract_date": "2025-03-15",
+    "effective_date": "2025-04-01",
+    "end_date": "2026-03-31",
+    "party_a_name": "ACME Ltd.",
+    "party_a_vat_id": "TI12345678",
+    "party_a_address": "Slovenska 1, 1000 Ljubljana",
+    "party_b_name": "Customer Inc.",
+    "party_b_vat_id": "TI87654321",
+    "party_b_address": "Prešernova 5, 2000 Maribor",
+    "contract_value": "12000.00",
+    "currency": "EUR",
+    "payment_terms": 30,
+    "contract_type": "service",
+    "key_obligations": ["Monthly reporting", "24/7 availability"],
+    "termination_terms": "30 days written notice",
+}
+
+SAMPLE_CONTRACT_TEXT = (
+    "CONTRACT CON-2025-0042\n"
+    "Party A: ACME Ltd.\n"
+    "Party B: Customer Inc.\n"
+    "Value: 12,000.00 EUR\n"
+)
+
+
+def test_extract_contract_success(monkeypatch, prompts, ollama_up, tmp_path):
+    """extract_contract parses valid JSON into a Contract."""
+    from invoicebot.extractors.llm_extractor import extract_contract
+
+    monkeypatch.setattr(
+        llm_extractor, "_call_llm",
+        lambda *a, **kw: json.dumps(VALID_CONTRACT),
+    )
+
+    # Need contract prompt files (create simple ones in tmp_path)
+    main = tmp_path / "contract_v1.0.txt"
+    main.write_text("Extract: {contract_text}\nJSON:", encoding="utf-8")
+    fb = tmp_path / "contract_simple.txt"
+    fb.write_text("Simple: {contract_text}\nJSON:", encoding="utf-8")
+
+    result = extract_contract(
+        SAMPLE_CONTRACT_TEXT,
+        prompt_path=main,
+        fallback_prompt_path=fb,
+    )
+
+    assert result.contract.contract_number == "CON-2025-0042"
+    assert result.contract.party_a_name == "ACME Ltd."
+    assert result.contract.party_b_name == "Customer Inc."
+    assert result.contract.payment_terms == 30
+    assert result.retries == 0
+    assert result.fallback_used is False
+
+
+def test_extract_contract_retry_on_invalid_json(monkeypatch, ollama_up, tmp_path):
+    from invoicebot.extractors.llm_extractor import extract_contract
+
+    main = tmp_path / "contract_v1.0.txt"
+    main.write_text("Extract: {contract_text}", encoding="utf-8")
+    fb = tmp_path / "contract_simple.txt"
+    fb.write_text("Simple: {contract_text}", encoding="utf-8")
+
+    calls = {"n": 0}
+
+    def fake_call(*a, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return "not valid json"
+        return json.dumps(VALID_CONTRACT)
+
+    monkeypatch.setattr(llm_extractor, "_call_llm", fake_call)
+
+    result = extract_contract(
+        SAMPLE_CONTRACT_TEXT, prompt_path=main, fallback_prompt_path=fb,
+    )
+    assert calls["n"] == 2
+    assert result.retries == 1
+
+
+def test_extract_contract_short_text_raises(tmp_path):
+    from invoicebot.extractors import llm_extractor
+    from invoicebot.extractors.llm_extractor import extract_contract
+
+    with pytest.raises(llm_extractor.LLMExtractionError, match="too short"):
+        extract_contract("short", min_text_chars=50)
