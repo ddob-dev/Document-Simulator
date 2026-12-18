@@ -1,4 +1,4 @@
-"""Main orchestrator for invoice PDF generation."""
+"""Main orchestrator for invoice and contract PDF generation."""
 
 from __future__ import annotations
 
@@ -8,19 +8,32 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from .data import random_company, random_item
+from loguru import logger
+
+from .contract_templates import render_contract
+from .data import (
+    random_company,
+    random_contract_extras,
+    random_item,
+)
 from .manifest import write_manifest
 from .scanner import degrade_pdf
 from .templates import render_invoice
 
-GENERATOR_VERSION = "0.1.0"
+GENERATOR_VERSION = "0.2.0"
 
 _VAT_RATES = ("22.00", "22.00", "22.00", "9.50", "5.00", "0.00")
 _PAYMENT_TERMS = (8, 15, 30)
 _TEMPLATE_KEYS = ("A", "B", "C")
 
+# Contract-only payment terms (days)
+_CONTRACT_PAYMENT_TERMS = (8, 15, 30, 45, 60, 90)
+_CONTRACT_DURATIONS_MONTHS = (6, 12, 18, 24, 36)
 
-# ---------------------------------------------------------------- data builder
+_VALID_DOC_TYPES = ("invoice", "contract", "mixed")
+
+
+# ---------------------------------------------------------------- invoice builder
 
 
 def _build_invoice_data(rng: random.Random, invoice_number: str) -> dict:
@@ -31,13 +44,11 @@ def _build_invoice_data(rng: random.Random, invoice_number: str) -> dict:
 
     vendor = random_company(rng)
     customer = random_company(rng)
-    # ensure vendor and customer are different
     guard = 0
     while customer["name"] == vendor["name"] and guard < 10:
         customer = random_company(rng)
         guard += 1
 
-    # line items
     n_lines = rng.randint(1, 8)
     lines: list[dict] = []
     net_total = Decimal("0")
@@ -83,6 +94,50 @@ def _build_invoice_data(rng: random.Random, invoice_number: str) -> dict:
     }
 
 
+# ---------------------------------------------------------------- contract builder
+
+
+def _build_contract_data(rng: random.Random, contract_number: str) -> dict:
+    """Assemble one full Contract-shaped dict."""
+    year = rng.choice([2024, 2025])
+    contract_date = date(year, rng.randint(1, 12), rng.randint(1, 28))
+    effective_date = contract_date + timedelta(days=rng.randint(0, 30))
+    duration_months = rng.choice(_CONTRACT_DURATIONS_MONTHS)
+    end_date = effective_date + timedelta(days=duration_months * 30)
+
+    party_a = random_company(rng)
+    party_b = random_company(rng)
+    guard = 0
+    while party_b["name"] == party_a["name"] and guard < 10:
+        party_b = random_company(rng)
+        guard += 1
+
+    # 1,000 – 100,000 EUR
+    contract_value = Decimal(rng.randint(100000, 10000000)) / Decimal("100")
+    payment_terms = rng.choice(_CONTRACT_PAYMENT_TERMS)
+
+    extras = random_contract_extras(rng)
+
+    return {
+        "contract_number": contract_number,
+        "contract_date": contract_date.isoformat(),
+        "effective_date": effective_date.isoformat(),
+        "end_date": end_date.isoformat(),
+        "party_a_name": party_a["name"],
+        "party_a_vat_id": party_a["vat"],
+        "party_a_address": party_a["address"],
+        "party_b_name": party_b["name"],
+        "party_b_vat_id": party_b["vat"],
+        "party_b_address": party_b["address"],
+        "contract_value": f"{contract_value:.2f}",
+        "currency": "EUR",
+        "payment_terms": payment_terms,
+        "contract_type": extras["contract_type"],
+        "key_obligations": extras["key_obligations"],
+        "termination_terms": extras["termination_terms"],
+    }
+
+
 # ---------------------------------------------------------------- public API
 
 
@@ -92,23 +147,36 @@ def generate(
     seed: int = 42,
     with_scans: bool = False,
     template: str = "mixed",
+    doc_type: str = "invoice",
 ) -> dict:
-    """Generate `count` synthetic invoice PDFs with ground-truth JSON.
+    """Generate `count` synthetic document PDFs with ground-truth JSON.
 
     Args:
-        count: Number of invoices to generate (>= 1).
+        count: Number of documents to generate (>= 1).
         out_dir: Root output directory.
         seed: Random seed for reproducibility.
         with_scans: Also produce degraded "scanned" PDFs.
-        template: "A" | "B" | "C" | "mixed".
+        template: "A" | "B" | "C" | "mixed" – applies to invoices only;
+            contracts always use a single template.
+        doc_type: "invoice" | "contract" | "mixed" – what to generate.
+            For "mixed", invoices and contracts alternate (inv, con, inv, ...).
 
     Returns:
         Manifest dict (also written to <out_dir>/manifest.json).
     """
     if count < 1:
         raise ValueError("count must be >= 1")
+    if doc_type not in _VALID_DOC_TYPES:
+        raise ValueError(
+            f"doc_type must be one of {_VALID_DOC_TYPES}, got {doc_type!r}"
+        )
     if template != "mixed" and template not in _TEMPLATE_KEYS:
         raise ValueError(f"template must be A, B, C or 'mixed', got {template!r}")
+    if doc_type == "contract" and template != "mixed":
+        logger.warning(
+            "template {!r} is ignored for contracts (single contract template)",
+            template,
+        )
 
     out_dir = Path(out_dir)
     pdf_dir = out_dir / "pdf"
@@ -122,31 +190,59 @@ def generate(
 
     rng = random.Random(seed)
     entries: list[dict] = []
-    start_year = 2024 if seed % 2 == 0 else 2025  # deterministic start year
+    start_year = 2024 if seed % 2 == 0 else 2025
 
-    for i in range(1, count + 1):
-        invoice_number = f"RAC-{start_year}-{i:04d}"
-        data = _build_invoice_data(rng, invoice_number)
+    # Decide document types for each position
+    if doc_type == "invoice":
+        types = ["invoice"] * count
+    elif doc_type == "contract":
+        types = ["contract"] * count
+    else:  # mixed – alternate
+        types = [
+            "invoice" if i % 2 == 0 else "contract"
+            for i in range(count)
+        ]
 
-        tpl = rng.choice(_TEMPLATE_KEYS) if template == "mixed" else template
-        pdf_path = pdf_dir / f"{invoice_number}.pdf"
-        render_invoice(tpl, data, pdf_path)
+    inv_seq = 0
+    con_seq = 0
 
-        gt_path = gt_dir / f"{invoice_number}.json"
+    for dtype in types:
+        if dtype == "invoice":
+            inv_seq += 1
+            number = f"RAC-{start_year}-{inv_seq:04d}"
+            data = _build_invoice_data(rng, number)
+            tpl = rng.choice(_TEMPLATE_KEYS) if template == "mixed" else template
+            pdf_path = pdf_dir / f"{number}.pdf"
+            render_invoice(tpl, data, pdf_path)
+            entry = {
+                "doc_type": "invoice",
+                "invoice_number": number,
+                "template": tpl,
+            }
+        else:  # contract
+            con_seq += 1
+            number = f"CON-{start_year}-{con_seq:04d}"
+            data = _build_contract_data(rng, number)
+            tpl = "contract"
+            pdf_path = pdf_dir / f"{number}.pdf"
+            render_contract(data, pdf_path)
+            entry = {
+                "doc_type": "contract",
+                "contract_number": number,
+                "template": tpl,
+            }
+
+        gt_path = gt_dir / f"{number}.json"
         gt_path.write_text(
             json.dumps(data, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
 
-        entry = {
-            "invoice_number": invoice_number,
-            "template": tpl,
-            "pdf": str(pdf_path.relative_to(out_dir)),
-            "ground_truth": str(gt_path.relative_to(out_dir)),
-        }
+        entry["pdf"] = str(pdf_path.relative_to(out_dir))
+        entry["ground_truth"] = str(gt_path.relative_to(out_dir))
 
         if with_scans:
-            scanned_path = pdf_scanned_dir / f"{invoice_number}.pdf"
+            scanned_path = pdf_scanned_dir / f"{number}.pdf"
             degrade_pdf(pdf_path, scanned_path, rng)
             entry["scanned_pdf"] = str(scanned_path.relative_to(out_dir))
 
