@@ -31,6 +31,7 @@ from invoicebot.extractors import (
     OCRError,
     PDFExtractionError,
     create_llm,
+    extract_contract,
     extract_invoice,
     extract_text_ocr,
     extract_text_pdf,
@@ -52,7 +53,7 @@ from invoicebot.utils import (
     ensure_dir,
     overall_accuracy,
 )
-from invoicebot.validators import validate_invoice
+from invoicebot.validators import validate_contract, validate_invoice
 
 app = typer.Typer(
     name="invoicebot",
@@ -206,10 +207,21 @@ def process(
         None, "--review-threshold",
         help="Confidence below which documents go to review/ (default 0.7).",
     ),
+    doc_type: str = typer.Option(
+        "invoice", "--doc-type",
+        help="invoice | contract ().",
+    ),
 ) -> None:
     """Process PDFs: text → OCR → LLM → validate → processed/ or review/ (M7)."""
     _bootstrap()
     cfg = get_config()
+
+    if doc_type not in ("invoice", "contract"):
+        console.print(
+            "[red]✗ --doc-type must be 'invoice' or 'contract'[/red]\n"
+            "[dim]   (auto-detection coming in M1.2-D; for now pick one)[/dim]"
+        )
+        raise typer.Exit(code=2)
 
     threshold = min_chars if min_chars is not None else cfg.pdf.min_text_chars_for_digital
     dpi = ocr_dpi if ocr_dpi is not None else cfg.ocr.dpi
@@ -315,7 +327,8 @@ def process(
                 stats["skipped"] += 1
                 rows.append({"name": pdf.name, "method": "skipped",
                              "llm": "–", "validation": "–",
-                             "invoice_number": "–", "gross": "–",
+                             "doc_type": doc_type,
+                             "number": "–", "amount": "–",
                              "confidence": None})
                 continue
 
@@ -328,7 +341,8 @@ def process(
                 stats["errors"] += 1
                 rows.append({"name": pdf.name, "method": "error",
                              "llm": "–", "validation": "–",
-                             "invoice_number": "–", "gross": "–",
+                             "doc_type": doc_type,
+                             "number": "–", "amount": "–",
                              "confidence": None})
                 continue
 
@@ -362,8 +376,8 @@ def process(
                     logger.warning("OCR failed for {}: {}", pdf.name, exc)
                     ocr_meta = {"ocr_error": str(exc)}
 
-            # ---------- Step 3: LLM extraction
-            invoice_payload: dict | None = None
+            # ---------- Step 3: LLM extraction (branches on doc_type)
+            doc_payload: dict | None = None
             llm_meta: dict | None = None
             validation_meta: dict | None = None
             llm_status = "–"
@@ -374,20 +388,38 @@ def process(
             if not no_llm and char_count >= cfg.ollama.min_text_chars:
                 status.update(f"[cyan]LLM {i}/{len(pdfs)}: {pdf.name}[/cyan]")
                 try:
-                    llm_result = extract_invoice(
-                        text,
-                        base_url=cfg.ollama.base_url,
-                        model=cfg.ollama.model,
-                        temperature=cfg.ollama.temperature,
-                        num_ctx=cfg.ollama.num_ctx,
-                        timeout_s=cfg.ollama.timeout_s,
-                        prompt_path=cfg.ollama.prompt_path,
-                        fallback_prompt_path=cfg.ollama.fallback_prompt_path,
-                        min_text_chars=cfg.ollama.min_text_chars,
-                        llm=shared_llm,   # v1.1 / A': reuse warm model
-                    )
-                    invoice_obj = llm_result.invoice
-                    invoice_payload = invoice_obj.model_dump(mode="json")
+                    if doc_type == "invoice":
+                        llm_result = extract_invoice(
+                            text,
+                            base_url=cfg.ollama.base_url,
+                            model=cfg.ollama.model,
+                            temperature=cfg.ollama.temperature,
+                            num_ctx=cfg.ollama.num_ctx,
+                            timeout_s=cfg.ollama.timeout_s,
+                            prompt_path=cfg.ollama.prompt_path,
+                            fallback_prompt_path=cfg.ollama.fallback_prompt_path,
+                            min_text_chars=cfg.ollama.min_text_chars,
+                            llm=shared_llm,
+                        )
+                        doc_obj = llm_result.invoice
+                        validate_fn = validate_invoice
+                        log_id = getattr(doc_obj, "invoice_number", "?")
+                    else:  # contract
+                        llm_result = extract_contract(
+                            text,
+                            base_url=cfg.ollama.base_url,
+                            model=cfg.ollama.model,
+                            temperature=cfg.ollama.temperature,
+                            num_ctx=cfg.ollama.num_ctx,
+                            timeout_s=cfg.ollama.timeout_s,
+                            min_text_chars=cfg.ollama.min_text_chars,
+                            llm=shared_llm,
+                        )
+                        doc_obj = llm_result.contract
+                        validate_fn = validate_contract
+                        log_id = getattr(doc_obj, "contract_number", "?") or "?"
+
+                    doc_payload = doc_obj.model_dump(mode="json")
                     llm_meta = {
                         "model": llm_result.model,
                         "prompt_version": llm_result.prompt_version,
@@ -400,9 +432,9 @@ def process(
                     llm_status = "ok"
                     stats["llm_ok"] += 1
 
-                    # ---------- Step 4: validation
-                    val = validate_invoice(
-                        invoice_obj,
+                    # ---------- Step 4: validation (same type of validator)
+                    val = validate_fn(
+                        doc_obj,
                         review_threshold=review_thr,
                     )
                     validation_meta = {
@@ -417,13 +449,12 @@ def process(
                         target_dir = review_dir
                         stage = "needs_review"
                         stats["review"] += 1
-                        # copy PDF for human review
                         pdf_copy = review_dir / f"{doc_id}.pdf"
                         if not pdf_copy.exists():
                             shutil.copy2(pdf, pdf_copy)
                         logger.info(
-                            "NEEDS REVIEW: {} ({}): conf={:.2f}, {} warning(s)",
-                            pdf.name, invoice_obj.invoice_number,
+                            "NEEDS REVIEW [{}]: {} ({}): conf={:.2f}, {} warning(s)",
+                            doc_type, pdf.name, log_id,
                             val.confidence, len(val.warnings),
                         )
                     else:
@@ -431,8 +462,8 @@ def process(
                         stage = "validated"
                         stats["validated"] += 1
                         logger.info(
-                            "VALIDATED: {} ({}): conf={:.2f}",
-                            pdf.name, invoice_obj.invoice_number, val.confidence,
+                            "VALIDATED [{}]: {} ({}): conf={:.2f}",
+                            doc_type, pdf.name, log_id, val.confidence,
                         )
 
                 except OllamaUnavailableError as exc:
@@ -454,6 +485,7 @@ def process(
             # ---------- Step 5: build & write payload
             payload = {
                 "stage": stage,
+                "doc_type": doc_type,
                 "method": method,
                 "doc_id": doc_id,
                 "source_path": str(pdf),
@@ -463,9 +495,11 @@ def process(
                 "ocr_required": method == "needs_ocr",
                 "text": text,
                 **ocr_meta,
+                # Always include both keys (one null, one populated) –
+                # matches the ExtractionRecord schema (ADD v1.2 §3.7).
+                "invoice": doc_payload if doc_type == "invoice" else None,
+                "contract": doc_payload if doc_type == "contract" else None,
             }
-            if invoice_payload:
-                payload["invoice"] = invoice_payload
             if llm_meta:
                 payload["llm"] = llm_meta
             if validation_meta:
@@ -486,12 +520,25 @@ def process(
             else:
                 stats["needs_ocr"] += 1
 
+            # Pick the right display fields depending on doc_type
+            if doc_payload is not None:
+                if doc_type == "invoice":
+                    row_number = doc_payload.get("invoice_number") or "–"
+                    row_amount = doc_payload.get("amount_gross") or "–"
+                else:
+                    row_number = doc_payload.get("contract_number") or "–"
+                    row_amount = doc_payload.get("contract_value") or "–"
+            else:
+                row_number = "–"
+                row_amount = "–"
+
             rows.append({
                 "name": pdf.name, "method": method, "llm": llm_status,
                 "validation": "review" if stage == "needs_review"
                               else ("ok" if stage == "validated" else "–"),
-                "invoice_number": invoice_payload.get("invoice_number") if invoice_payload else "–",
-                "gross": invoice_payload.get("amount_gross") if invoice_payload else "–",
+                "doc_type": doc_type,
+                "number": row_number,
+                "amount": row_amount,
                 "confidence": validation_meta["confidence"] if validation_meta else None,
             })
 
@@ -512,11 +559,12 @@ def _save_rejected(rejected_dir: Path, doc_id: str, pdf: Path, error: str) -> No
 def _print_summary(rows: list[dict], stats: dict, total: int) -> None:
     t = Table(title=f"📄 Processed {total} PDF(s)")
     t.add_column("File", style="white", overflow="fold")
+    t.add_column("Type", style="dim")
     t.add_column("Method")
     t.add_column("LLM")
     t.add_column("Validation")
-    t.add_column("Invoice#", style="cyan")
-    t.add_column("Gross", justify="right")
+    t.add_column("Number", style="cyan")
+    t.add_column("Amount", justify="right")
     t.add_column("Conf.", justify="right")
 
     for r in rows:
@@ -525,15 +573,19 @@ def _print_summary(rows: list[dict], stats: dict, total: int) -> None:
         ls = {"ok": "green", "fail": "red", "no-ollama": "red",
               "too-short": "yellow", "skipped": "dim", "–": "dim"}.get(r["llm"], "white")
         vs = {"ok": "green", "review": "yellow", "–": "dim"}.get(r["validation"], "white")
+        ts = {"invoice": "blue", "contract": "magenta"}.get(
+            r.get("doc_type", ""), "dim"
+        )
         conf = r.get("confidence")
         conf_s = f"{conf:.2f}" if conf is not None else "–"
         t.add_row(
             r["name"],
+            f"[{ts}]{r.get('doc_type', '–')}[/{ts}]",
             f"[{ms}]{r['method']}[/{ms}]",
             f"[{ls}]{r['llm']}[/{ls}]",
             f"[{vs}]{r['validation']}[/{vs}]",
-            str(r.get("invoice_number", "–")),
-            str(r.get("gross", "–")),
+            str(r.get("number", "–")),
+            str(r.get("amount", "–")),
             conf_s,
         )
     console.print(t)
@@ -552,6 +604,14 @@ def _print_summary(rows: list[dict], stats: dict, total: int) -> None:
     summary.add_row("Errors:",       f"[red]{stats['errors']}[/red]")
     if stats.get("warmup_ms", 0) > 0:
         summary.add_row("LLM warm-up:", f"[dim]{stats['warmup_ms']} ms[/dim]")
+
+    # Doc type breakdown (only show if meaningful)
+    inv_count = sum(1 for r in rows if r.get("doc_type") == "invoice")
+    con_count = sum(1 for r in rows if r.get("doc_type") == "contract")
+    if inv_count or con_count:
+        summary.add_row("Invoices:",  f"[blue]{inv_count}[/blue]")
+        summary.add_row("Contracts:", f"[magenta]{con_count}[/magenta]")
+
     console.print()
     console.print(summary)
 
@@ -672,26 +732,7 @@ def fetch(
 # ---------------------------------------------------------------------- show
 
 @app.command()
-def show(doc_id: str = typer.Argument(..., help="Document ID (short hash)")) -> None:
-    """Pretty-print a record (searches processed/, review/, rejected/)."""
-    _bootstrap()
-    try:
-        data, path = _find_record(doc_id)
-    except FileNotFoundError:
-        console.print(f"[red]✗ Record not found: {doc_id}[/red]")
-        raise typer.Exit(code=2)
-
-    console.print(f"[dim]Location: {path}[/dim]")
-
-    invoice = data.get("invoice")
-    if not invoice:
-        console.print(
-            f"[yellow]No invoice extracted. Stage: {data.get('stage')}[/yellow]"
-        )
-        if data.get("llm_error"):
-            console.print(f"[dim]LLM error: {data['llm_error']}[/dim]")
-        return
-
+def _show_invoice(invoice: dict) -> None:
     t = Table(title=f"🧾 {invoice.get('invoice_number', '–')}")
     t.add_column("Field", style="cyan")
     t.add_column("Value")
@@ -707,10 +748,10 @@ def show(doc_id: str = typer.Argument(..., help="Document ID (short hash)")) -> 
     if invoice.get("lines"):
         lt = Table(title="Line Items")
         lt.add_column("#", justify="right", style="dim")
-        lt.add_column("Opis")
-        lt.add_column("Kol.", justify="right")
-        lt.add_column("Cena", justify="right")
-        lt.add_column("Skupaj", justify="right")
+        lt.add_column("Description")
+        lt.add_column("Qty", justify="right")
+        lt.add_column("Price", justify="right")
+        lt.add_column("Total", justify="right")
         for i, line in enumerate(invoice["lines"], 1):
             lt.add_row(
                 str(i), line.get("description", "–"),
@@ -720,23 +761,88 @@ def show(doc_id: str = typer.Argument(..., help="Document ID (short hash)")) -> 
             )
         console.print(lt)
 
+
+def _show_contract(contract: dict) -> None:
+    t = Table(title=f"📄 {contract.get('contract_number', '–')}")
+    t.add_column("Field", style="cyan")
+    t.add_column("Value")
+    for key in (
+        "contract_number", "contract_date",
+        "effective_date", "end_date",
+        "party_a_name", "party_a_vat_id", "party_a_address",
+        "party_b_name", "party_b_vat_id", "party_b_address",
+        "contract_value", "currency", "payment_terms",
+        "contract_type", "termination_terms",
+    ):
+        t.add_row(key, str(contract.get(key, "–")))
+    console.print(t)
+
+    if contract.get("key_obligations"):
+        ot = Table(title="Key Obligations")
+        ot.add_column("#", justify="right", style="dim")
+        ot.add_column("Obligation")
+        for i, ob in enumerate(contract["key_obligations"], 1):
+            ot.add_row(str(i), ob)
+        console.print(ot)
+
+
+def _show_validation(val: dict) -> None:
+    vt = Table(title="Validation")
+    vt.add_column("Field", style="cyan")
+    vt.add_column("Value")
+    conf = val.get("confidence", 0)
+    conf_style = "green" if conf >= 0.7 else "yellow" if conf >= 0.5 else "red"
+    vt.add_row("confidence", f"[{conf_style}]{conf:.3f}[/{conf_style}]")
+    vt.add_row("needs_review",
+               "[yellow]yes[/yellow]" if val.get("needs_review")
+               else "[green]no[/green]")
+    if val.get("warnings"):
+        vt.add_row("warnings", "\n".join(f"• {w}" for w in val["warnings"]))
+    if val.get("critical_missing"):
+        vt.add_row("critical missing", ", ".join(val["critical_missing"]))
+    if val.get("manually_approved"):
+        vt.add_row("approved at", val.get("approved_at", "–"))
+    console.print(vt)
+
+
+@app.command()
+def show(doc_id: str = typer.Argument(..., help="Document ID (short hash)")) -> None:
+    _bootstrap()
+    try:
+        data, path = _find_record(doc_id)
+    except FileNotFoundError:
+        console.print(f"[red]✗ Record not found: {doc_id}[/red]")
+        raise typer.Exit(code=2)
+
+    console.print(f"[dim]Location: {path}[/dim]")
+    record_doc_type = data.get("doc_type", "invoice")
+    console.print(f"[dim]Doc type: {record_doc_type}[/dim]")
+
+    invoice = data.get("invoice")
+    contract = data.get("contract")
+
+    if record_doc_type == "contract" or contract:
+        if not contract:
+            console.print(
+                f"[yellow]No contract extracted. Stage: {data.get('stage')}[/yellow]"
+            )
+            if data.get("llm_error"):
+                console.print(f"[dim]LLM error: {data['llm_error']}[/dim]")
+            return
+        _show_contract(contract)
+    else:
+        if not invoice:
+            console.print(
+                f"[yellow]No invoice extracted. Stage: {data.get('stage')}[/yellow]"
+            )
+            if data.get("llm_error"):
+                console.print(f"[dim]LLM error: {data['llm_error']}[/dim]")
+            return
+        _show_invoice(invoice)
+
     val = data.get("validation")
     if val:
-        vt = Table(title="Validation")
-        vt.add_column("Field", style="cyan")
-        vt.add_column("Value")
-        conf = val.get("confidence", 0)
-        conf_style = "green" if conf >= 0.7 else "yellow" if conf >= 0.5 else "red"
-        vt.add_row("confidence", f"[{conf_style}]{conf:.3f}[/{conf_style}]")
-        vt.add_row("needs_review", "[yellow]yes[/yellow]"
-                   if val.get("needs_review") else "[green]no[/green]")
-        if val.get("warnings"):
-            vt.add_row("warnings", "\n".join(f"• {w}" for w in val["warnings"]))
-        if val.get("critical_missing"):
-            vt.add_row("critical missing", ", ".join(val["critical_missing"]))
-        if val.get("manually_approved"):
-            vt.add_row("approved at", val.get("approved_at", "–"))
-        console.print(vt)
+        _show_validation(val)
 
     if data.get("llm"):
         console.print(
@@ -774,15 +880,28 @@ def review_list() -> None:
             data = json.loads(f.read_text(encoding="utf-8"))
         except Exception:
             continue
-        inv = data.get("invoice", {}) or {}
+
+        rec_type = data.get("doc_type", "invoice")
         val = data.get("validation", {}) or {}
         conf = val.get("confidence", 0.0)
         conf_style = "green" if conf >= 0.7 else "yellow" if conf >= 0.5 else "red"
+
+        if rec_type == "contract" or data.get("contract"):
+            c = data.get("contract", {}) or {}
+            number = c.get("contract_number", "–")
+            party = c.get("party_a_name", "–")
+            amount = c.get("contract_value", "–")
+        else:
+            inv = data.get("invoice", {}) or {}
+            number = inv.get("invoice_number", "–")
+            party = inv.get("vendor_name", "–")
+            amount = inv.get("amount_gross", "–")
+
         t.add_row(
             f.stem,
-            inv.get("invoice_number", "–"),
-            inv.get("vendor_name", "–"),
-            str(inv.get("amount_gross", "–")),
+            number,
+            party,
+            str(amount),
             f"[{conf_style}]{conf:.2f}[/{conf_style}]",
             str(len(val.get("warnings", []))),
         )
