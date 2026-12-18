@@ -1,4 +1,4 @@
-# User Guide – SmartDoc v1.0
+# User Guide – Smart Document Simulator v1.1
 
 For **accountants and administrators**. No technical knowledge required.
 
