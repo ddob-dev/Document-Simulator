@@ -58,3 +58,5 @@ gsheets:
   spreadsheet_id: ""
   worksheet_invoices: "Invoices"
   worksheet_lines: "Line Items"
+  worksheet_contracts: "Contracts"
+  worksheet_contract_items: "Contract Items"
