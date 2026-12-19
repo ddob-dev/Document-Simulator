@@ -132,20 +132,35 @@ def aggregate_accuracy(
 ) -> dict[str, float]:
     """Aggregate per-record field accuracies into mean per field.
 
+    Handles mixed doc types: each field is averaged only over records that
+    actually contain it. This means invoice fields are averaged only over
+    invoice records and contract fields only over contract records – no
+    cross-type penalization.
+
     Args:
-        per_record: List of dicts returned by ``compare_invoice``.
+        per_record: List of dicts (each returned by compare_invoice or
+            compare_contract). Records may have different field sets.
 
     Returns:
-        Dictionary ``{field_name: mean_accuracy}`` (0.0–1.0). Empty if no records.
+        Dictionary ``{field_name: mean_accuracy}`` (0.0–1.0). Empty if no
+        records. Each field appears if at least one record contains it.
     """
     if not per_record:
         return {}
 
-    fields = per_record[0].keys()
-    return {
-        field: sum(r.get(field, 0.0) for r in per_record) / len(per_record)
-        for field in fields
-    }
+    # Union of all fields across all records
+    all_fields: set[str] = set()
+    for r in per_record:
+        all_fields.update(r.keys())
+
+    result: dict[str, float] = {}
+    for field in all_fields:
+        # Average only over records that HAVE this field
+        values = [r[field] for r in per_record if field in r]
+        if values:
+            result[field] = sum(values) / len(values)
+            
+    return result
 
 
 def overall_accuracy(aggregated: dict[str, float]) -> float:
@@ -158,3 +173,118 @@ def overall_accuracy(aggregated: dict[str, float]) -> float:
 def critical_accuracy(aggregated: dict[str, float]) -> dict[str, float]:
     """Subset of aggregated accuracies for critical fields."""
     return {f: aggregated.get(f, 0.0) for f in CRITICAL_FIELDS}
+
+
+
+# ====================================================================
+# Contract comparison (v1.2)
+# ====================================================================
+
+# Fields compared as exact strings
+CONTRACT_STRING_FIELDS: tuple[str, ...] = (
+    "contract_number",
+    "contract_date",
+    "effective_date",
+    "end_date",
+    "party_a_name",
+    "party_a_vat_id",
+    "party_a_address",
+    "party_b_name",
+    "party_b_vat_id",
+    "party_b_address",
+    "currency",
+    "contract_type",
+    "termination_terms",
+)
+
+# Fields compared as numbers (Decimal with tolerance)
+CONTRACT_AMOUNT_FIELDS: tuple[str, ...] = (
+    "contract_value",
+)
+
+# Integer fields compared exactly
+CONTRACT_INT_FIELDS: tuple[str, ...] = (
+    "payment_terms",
+)
+
+# Critical fields – used by benchmark to decide pass/fail
+CONTRACT_CRITICAL_FIELDS: tuple[str, ...] = (
+    "contract_number",
+    "effective_date",
+    "party_a_name",
+    "party_b_name",
+    "contract_value",
+)
+
+
+def compare_contract(
+    predicted: dict,
+    expected: dict,
+    *,
+    amount_tolerance: Decimal = AMOUNT_TOLERANCE,
+) -> dict[str, float]:
+    """Compare one predicted contract to its ground truth.
+
+    Args:
+        predicted: Predicted contract dict (from ``Contract.model_dump(mode="json")``).
+        expected: Ground-truth contract dict (from simulator).
+        amount_tolerance: Absolute tolerance for numeric fields.
+
+    Returns:
+        Dictionary ``{field_name: accuracy}`` where accuracy is:
+        - ``1.0`` (match) or ``0.0`` (no match) for scalar fields
+        - partial fraction in ``[0.0, 1.0]`` for obligation-level aggregate
+    """
+    results: dict[str, float] = {}
+
+    # --- scalar strings
+    for field in CONTRACT_STRING_FIELDS:
+        results[field] = 1.0 if _strings_equal(
+            predicted.get(field), expected.get(field)
+        ) else 0.0
+
+    # --- scalar amounts
+    for field in CONTRACT_AMOUNT_FIELDS:
+        results[field] = 1.0 if _amounts_equal(
+            predicted.get(field), expected.get(field), amount_tolerance
+        ) else 0.0
+
+    # --- integer fields (payment_terms)
+    for field in CONTRACT_INT_FIELDS:
+        pv = predicted.get(field)
+        ev = expected.get(field)
+        # Treat None and None as equal; different types as mismatch
+        if pv is None and ev is None:
+            results[field] = 1.0
+        else:
+            try:
+                results[field] = 1.0 if int(pv) == int(ev) else 0.0
+            except (TypeError, ValueError):
+                results[field] = 0.0
+
+    # --- obligations count
+    pobls = predicted.get("key_obligations") or []
+    eobls = expected.get("key_obligations") or []
+    results["obligations_count"] = (
+        1.0 if len(pobls) == len(eobls) else 0.0
+    )
+
+    # --- obligation-level partial accuracy (against expected count)
+    if eobls:
+        n = len(eobls)
+        matches = 0
+        for i in range(min(len(pobls), n)):
+            if _strings_equal(pobls[i], eobls[i]):
+                matches += 1
+        results["obligations_match"] = matches / n
+    else:
+        results["obligations_match"] = 1.0
+
+    return results
+
+
+def contract_critical_accuracy(
+    aggregated: dict[str, float],
+) -> dict[str, float]:
+    """Subset of aggregated accuracies for contract critical fields."""
+    return {f: aggregated.get(f, 0.0) for f in CONTRACT_CRITICAL_FIELDS}
