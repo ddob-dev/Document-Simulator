@@ -30,6 +30,7 @@ from invoicebot.extractors import (
     OllamaUnavailableError,
     OCRError,
     PDFExtractionError,
+    classify_document,
     create_llm,
     extract_contract,
     extract_invoice,
@@ -161,7 +162,10 @@ def simulate(
         console.print("[red]✗ --template must be A, B, C or 'mixed'[/red]")
         raise typer.Exit(code=2)
     if doc_type not in {"invoice", "contract", "mixed"}:
-        console.print("[red]✗ --doc-type must be invoice, contract or mixed[/red]")
+        console.print(
+            "[red]✗ --doc-type must be invoice, contract or mixed[/red]\n"
+            "[dim]   (note: 'auto' is only supported for `process`)[/dim]"
+        )
         raise typer.Exit(code=2)
 
     with console.status(f"[cyan]Generating {count} {doc_type} document(s)…[/cyan]"):
@@ -208,18 +212,17 @@ def process(
         help="Confidence below which documents go to review/ (default 0.7).",
     ),
     doc_type: str = typer.Option(
-        "invoice", "--doc-type",
-        help="invoice | contract ().",
+        "auto", "--doc-type",
+        help="auto | invoice | contract (default: auto).",
     ),
 ) -> None:
     """Process PDFs: text → OCR → LLM → validate → processed/ or review/ (M7)."""
     _bootstrap()
     cfg = get_config()
 
-    if doc_type not in ("invoice", "contract"):
+    if doc_type not in ("auto", "invoice", "contract"):
         console.print(
-            "[red]✗ --doc-type must be 'invoice' or 'contract'[/red]\n"
-            "[dim]   (auto-detection coming in M1.2-D; for now pick one)[/dim]"
+            "[red]✗ --doc-type must be auto, invoice, or contract[/red]"
         )
         raise typer.Exit(code=2)
 
@@ -327,7 +330,7 @@ def process(
                 stats["skipped"] += 1
                 rows.append({"name": pdf.name, "method": "skipped",
                              "llm": "–", "validation": "–",
-                             "doc_type": doc_type,
+                             "doc_type": "–" if doc_type == "auto" else doc_type,
                              "number": "–", "amount": "–",
                              "confidence": None})
                 continue
@@ -341,7 +344,7 @@ def process(
                 stats["errors"] += 1
                 rows.append({"name": pdf.name, "method": "error",
                              "llm": "–", "validation": "–",
-                             "doc_type": doc_type,
+                             "doc_type": "–" if doc_type == "auto" else doc_type,
                              "number": "–", "amount": "–",
                              "confidence": None})
                 continue
@@ -376,7 +379,25 @@ def process(
                     logger.warning("OCR failed for {}: {}", pdf.name, exc)
                     ocr_meta = {"ocr_error": str(exc)}
 
-            # ---------- Step 3: LLM extraction (branches on doc_type)
+            # ---------- Step 2.5: document type detection (auto mode)
+            doc_type_source: str
+            doc_type_signals: dict | None = None
+
+            if doc_type == "auto":
+                detected, doc_type_signals = classify_document(text)
+                effective_doc_type = detected
+                doc_type_source = "auto"
+                logger.info(
+                    "Classified {} as {} (invoice_signals={}, contract_signals={})",
+                    pdf.name, effective_doc_type,
+                    doc_type_signals["invoice_signals"],
+                    doc_type_signals["contract_signals"],
+                )
+            else:
+                effective_doc_type = doc_type
+                doc_type_source = "explicit"
+
+            # ---------- Step 3: LLM extraction (branches on effective_doc_type)
             doc_payload: dict | None = None
             llm_meta: dict | None = None
             validation_meta: dict | None = None
@@ -388,7 +409,7 @@ def process(
             if not no_llm and char_count >= cfg.ollama.min_text_chars:
                 status.update(f"[cyan]LLM {i}/{len(pdfs)}: {pdf.name}[/cyan]")
                 try:
-                    if doc_type == "invoice":
+                    if effective_doc_type == "invoice":
                         llm_result = extract_invoice(
                             text,
                             base_url=cfg.ollama.base_url,
@@ -454,7 +475,7 @@ def process(
                             shutil.copy2(pdf, pdf_copy)
                         logger.info(
                             "NEEDS REVIEW [{}]: {} ({}): conf={:.2f}, {} warning(s)",
-                            doc_type, pdf.name, log_id,
+                            effective_doc_type, pdf.name, log_id,
                             val.confidence, len(val.warnings),
                         )
                     else:
@@ -463,7 +484,7 @@ def process(
                         stats["validated"] += 1
                         logger.info(
                             "VALIDATED [{}]: {} ({}): conf={:.2f}",
-                            doc_type, pdf.name, log_id, val.confidence,
+                            effective_doc_type, pdf.name, log_id, val.confidence,
                         )
 
                 except OllamaUnavailableError as exc:
@@ -485,7 +506,8 @@ def process(
             # ---------- Step 5: build & write payload
             payload = {
                 "stage": stage,
-                "doc_type": doc_type,
+                "doc_type": effective_doc_type,
+                "doc_type_source": doc_type_source,
                 "method": method,
                 "doc_id": doc_id,
                 "source_path": str(pdf),
@@ -497,9 +519,11 @@ def process(
                 **ocr_meta,
                 # Always include both keys (one null, one populated) –
                 # matches the ExtractionRecord schema (ADD v1.2 §3.7).
-                "invoice": doc_payload if doc_type == "invoice" else None,
-                "contract": doc_payload if doc_type == "contract" else None,
+                "invoice": doc_payload if effective_doc_type == "invoice" else None,
+                "contract": doc_payload if effective_doc_type == "contract" else None,
             }
+            if doc_type_signals is not None:
+                payload["doc_type_signals"] = doc_type_signals
             if llm_meta:
                 payload["llm"] = llm_meta
             if validation_meta:
@@ -520,9 +544,9 @@ def process(
             else:
                 stats["needs_ocr"] += 1
 
-            # Pick the right display fields depending on doc_type
+            # Pick the right display fields depending on detected doc_type
             if doc_payload is not None:
-                if doc_type == "invoice":
+                if effective_doc_type == "invoice":
                     row_number = doc_payload.get("invoice_number") or "–"
                     row_amount = doc_payload.get("amount_gross") or "–"
                 else:
@@ -536,7 +560,7 @@ def process(
                 "name": pdf.name, "method": method, "llm": llm_status,
                 "validation": "review" if stage == "needs_review"
                               else ("ok" if stage == "validated" else "–"),
-                "doc_type": doc_type,
+                "doc_type": effective_doc_type,
                 "number": row_number,
                 "amount": row_amount,
                 "confidence": validation_meta["confidence"] if validation_meta else None,
@@ -988,7 +1012,7 @@ def review_reject(
     logger.info("Review rejected: {} (reason: {})", doc_id, reason or "–")
 
 
-# ---------------------------------------------------------------------- export (stub)
+# ---------------------------------------------------------------------- export (contract+invoice)
 
 @app.command()
 def export(
@@ -1006,7 +1030,7 @@ def export(
     ),
     name: str | None = typer.Option(
         None, "--name", "-n",
-        help="Base filename for excel/csv (default: invoices_<timestamp>).",
+        help="Base filename for excel/csv (default: <prefix>_<timestamp>).",
     ),
     gsheets_dry_run: bool = typer.Option(
         False, "--gsheets-dry-run",
@@ -1016,16 +1040,27 @@ def export(
         False, "--gsheets-append",
         help="Append to existing GSheets data (default: overwrite).",
     ),
+    doc_type: str = typer.Option(
+        "invoice", "--doc-type",
+        help="invoice | contract | all (v1.2+).",
+    ),
 ) -> None:
-    """Export processed records to Excel, CSV and/or Google Sheets (M1.1.4)."""
+    """Export processed records to Excel, CSV, and/or Google Sheets."""
     _bootstrap()
     cfg = get_config()
 
     fmt = fmt.lower()
-    valid = {"excel", "csv", "gsheets", "both", "all"}
-    if fmt not in valid:
+    valid_fmt = {"excel", "csv", "gsheets", "both", "all"}
+    if fmt not in valid_fmt:
         console.print(
-            f"[red]✗ --format must be one of: {', '.join(sorted(valid))}[/red]"
+            f"[red]✗ --format must be one of: {', '.join(sorted(valid_fmt))}[/red]"
+        )
+        raise typer.Exit(code=2)
+
+    if doc_type not in ("invoice", "contract", "all"):
+        console.print(
+            "[red]✗ --doc-type must be invoice, contract, or all[/red]\n"
+            "[dim]   (note: 'auto' is only supported for `process`)[/dim]"
         )
         raise typer.Exit(code=2)
 
@@ -1037,77 +1072,133 @@ def export(
     else:
         formats = {fmt}
 
-    # ---------------------------------------------------------- load records
+    # Which doc types to export
+    if doc_type == "all":
+        doc_types_to_export = ["invoice", "contract"]
+    else:
+        doc_types_to_export = [doc_type]
+
+    # ---------------------------------------------------------- load records per type
     folders = [Path("processed")]
     if include_review:
         folders.append(Path("review"))
 
-    records = _load_exportable_records(folders)
+    type_records: dict[str, list[dict]] = {}
+    for dt in doc_types_to_export:
+        type_records[dt] = _load_exportable_records(folders, doc_type=dt)
 
-    if not records:
-        console.print(
-            "[yellow]No records to export.[/yellow]\n"
-            "[dim]Run [cyan]invoicebot process <folder>[/cyan] first.[/dim]"
-        )
+    total_records = sum(len(r) for r in type_records.values())
+    if total_records == 0:
+        if doc_type == "all":
+            console.print(
+                "[yellow]No records to export.[/yellow]\n"
+                "[dim]Run [cyan]invoicebot process <folder>[/cyan] first.[/dim]"
+            )
+        else:
+            console.print(
+                f"[yellow]No records to export.[/yellow]\n"
+                f"[dim]  (no {doc_type} records found)[/dim]\n"
+                "[dim]Run [cyan]invoicebot process <folder>[/cyan] first.[/dim]"
+            )
         return
 
-    # ---------------------------------------------------------- determine output
+    # ---------------------------------------------------------- export loop
     timestamp = datetime.now().strftime("%Y-%m-%d_%H%M")
-    base_name = name or f"invoices_{timestamp}"
-
     excel_dir = out if out is not None else cfg.export.excel_dir
     csv_dir = out if out is not None else cfg.export.csv_dir
 
-    # (label, path_or_url, row_count)
     results: list[tuple[str, str, int]] = []
 
-    with console.status(f"[cyan]Exporting {len(records)} record(s)…[/cyan]"):
-        # ---- Excel
-        if "excel" in formats:
-            try:
-                p = export_to_excel(records, Path(excel_dir) / f"{base_name}.xlsx")
-                results.append(("Excel", str(p.resolve()), len(records)))
-            except Exception as exc:
-                logger.exception("Excel export failed")
-                console.print(f"[red]✗ Excel export failed: {exc}[/red]")
+    with console.status(f"[cyan]Exporting {total_records} record(s)…[/cyan]"):
+        for dt in doc_types_to_export:
+            records = type_records[dt]
+            if not records:
+                continue
 
-        # ---- CSV
-        if "csv" in formats:
-            try:
-                p = export_to_csv(
-                    records,
-                    Path(csv_dir) / f"{base_name}.csv",
-                    delimiter=cfg.export.csv_delimiter,
-                    encoding=cfg.export.csv_encoding,
+            default_prefix = "invoices" if dt == "invoice" else "contracts"
+            if doc_type == "all":
+                this_base = (
+                    f"{name}_{default_prefix}" if name
+                    else f"{default_prefix}_{timestamp}"
                 )
-                results.append(("CSV", str(p.resolve()), len(records)))
-            except Exception as exc:
-                logger.exception("CSV export failed")
-                console.print(f"[red]✗ CSV export failed: {exc}[/red]")
+            else:
+                this_base = name or f"{default_prefix}_{timestamp}"
 
-        # ---- Google Sheets
-        if "gsheets" in formats:
-            try:
-                gs_result = export_to_gsheets(
-                    records, cfg,
-                    dry_run=gsheets_dry_run,
-                    append=gsheets_append,
-                )
-                label = "GSheets (dry)" if gsheets_dry_run else "GSheets"
-                results.append(
-                    (label, gs_result.spreadsheet_url, gs_result.invoices_written)
-                )
-            except GSheetsError as exc:
-                console.print(f"[red]✗ GSheets export failed: {exc}[/red]")
-            except Exception as exc:
-                logger.exception("GSheets export failed")
-                console.print(f"[red]✗ GSheets export failed: {exc}[/red]")
+            # ---- Excel
+            if "excel" in formats:
+                try:
+                    p = export_to_excel(
+                        records,
+                        Path(excel_dir) / f"{this_base}.xlsx",
+                        doc_type=dt,
+                    )
+                    label = (
+                        f"Excel ({dt})" if doc_type == "all" else "Excel"
+                    )
+                    results.append((label, str(p.resolve()), len(records)))
+                except Exception as exc:
+                    logger.exception("Excel export failed ({})", dt)
+                    console.print(
+                        f"[red]✗ Excel export failed ({dt}): {exc}[/red]"
+                    )
+
+            # ---- CSV
+            if "csv" in formats:
+                try:
+                    p = export_to_csv(
+                        records,
+                        Path(csv_dir) / f"{this_base}.csv",
+                        delimiter=cfg.export.csv_delimiter,
+                        encoding=cfg.export.csv_encoding,
+                        doc_type=dt,
+                    )
+                    label = (
+                        f"CSV ({dt})" if doc_type == "all" else "CSV"
+                    )
+                    results.append((label, str(p.resolve()), len(records)))
+                except Exception as exc:
+                    logger.exception("CSV export failed ({})", dt)
+                    console.print(
+                        f"[red]✗ CSV export failed ({dt}): {exc}[/red]"
+                    )
+
+            # ---- Google Sheets
+            if "gsheets" in formats:
+                try:
+                    gs_result = export_to_gsheets(
+                        records, cfg,
+                        dry_run=gsheets_dry_run,
+                        append=gsheets_append,
+                        doc_type=dt,
+                    )
+                    if doc_type == "all":
+                        label = (
+                            f"GSheets ({dt}, dry)" if gsheets_dry_run
+                            else f"GSheets ({dt})"
+                        )
+                    else:
+                        label = (
+                            "GSheets (dry)" if gsheets_dry_run else "GSheets"
+                        )
+                    results.append(
+                        (label, gs_result.spreadsheet_url,
+                         gs_result.invoices_written)
+                    )
+                except GSheetsError as exc:
+                    console.print(
+                        f"[red]✗ GSheets export failed ({dt}): {exc}[/red]"
+                    )
+                except Exception as exc:
+                    logger.exception("GSheets export failed ({})", dt)
+                    console.print(
+                        f"[red]✗ GSheets export failed ({dt}): {exc}[/red]"
+                    )
 
     if not results:
         raise typer.Exit(code=1)
 
     # ---------------------------------------------------------- summary
-    t = Table(title=f"📤 Exported {len(records)} record(s)")
+    t = Table(title=f"📤 Exported {total_records} record(s)")
     t.add_column("Format", style="cyan")
     t.add_column("Path / URL", overflow="fold")
     t.add_column("Rows", justify="right", style="green")
@@ -1115,18 +1206,46 @@ def export(
         t.add_row(label, path, str(n))
     console.print(t)
 
-    total_lines = sum(
-        len(r.get("invoice", {}).get("lines") or []) for r in records
-    )
-    console.print(
-        f"\n[dim]{len(records)} invoice(s), {total_lines} line item(s)[/dim]"
-    )
+    # Per-type breakdown
+    breakdown_lines: list[str] = []
+    for dt in doc_types_to_export:
+        records = type_records[dt]
+        if not records:
+            continue
+        if dt == "invoice":
+            items = sum(
+                len(r.get("invoice", {}).get("lines") or []) for r in records
+            )
+            breakdown_lines.append(
+                f"{len(records)} invoice(s), {items} line item(s)"
+            )
+        else:
+            items = sum(
+                len(r.get("contract", {}).get("key_obligations") or [])
+                for r in records
+            )
+            breakdown_lines.append(
+                f"{len(records)} contract(s), {items} obligation(s)"
+            )
+    if breakdown_lines:
+        console.print("\n[dim]" + " · ".join(breakdown_lines) + "[/dim]")
 
+# added contract and invoice
+def _load_exportable_records(
+    folders: list[Path],
+    doc_type: str = "invoice",
+) -> list[dict]:
+    """Load records matching the given doc_type.
 
-def _load_exportable_records(folders: list[Path]) -> list[dict]:
-    """Read all valid invoice records from given folders, sorted by processed_at."""
+    - "invoice": records where `invoice` is a non-null dict
+    - "contract": records where `contract` is a non-null dict
+    - "all": records where either is a non-null dict
+    """
+    if doc_type not in ("invoice", "contract", "all"):
+        raise ValueError(f"Invalid doc_type: {doc_type!r}")
+
     records: list[dict] = []
-    skipped_no_invoice = 0
+    skipped_no_doc = 0
     skipped_corrupt = 0
 
     for folder in folders:
@@ -1139,18 +1258,28 @@ def _load_exportable_records(folders: list[Path]) -> list[dict]:
                 logger.warning("Cannot read record {}: {}", f.name, exc)
                 skipped_corrupt += 1
                 continue
-            if not isinstance(data.get("invoice"), dict):
-                skipped_no_invoice += 1
+
+            has_invoice = isinstance(data.get("invoice"), dict)
+            has_contract = isinstance(data.get("contract"), dict)
+
+            if doc_type == "invoice" and not has_invoice:
+                skipped_no_doc += 1
                 continue
+            if doc_type == "contract" and not has_contract:
+                skipped_no_doc += 1
+                continue
+            if doc_type == "all" and not (has_invoice or has_contract):
+                skipped_no_doc += 1
+                continue
+
             records.append(data)
 
-    # Stable sort by processed_at (extracted_at), fall back to doc_id
     records.sort(
         key=lambda r: (r.get("extracted_at", ""), r.get("doc_id", "")),
     )
 
-    if skipped_no_invoice:
-        logger.info("Skipped {} record(s) without invoice", skipped_no_invoice)
+    if skipped_no_doc:
+        logger.info("Skipped {} record(s) without matching doc_type", skipped_no_doc)
     if skipped_corrupt:
         logger.warning("Skipped {} corrupt record(s)", skipped_corrupt)
 
