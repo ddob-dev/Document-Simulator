@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform     # platform aware doctor
 import shutil
 import subprocess
 import sys
@@ -1735,6 +1736,50 @@ def stats() -> None:
     t.add_row("[bold]TOTAL[/bold]", "", f"[bold]{total}[/bold]")
     console.print(t)
 
+#-------------------------------------------------------------------------helper functions
+def _platform_name() -> str:
+    """Return a friendly platform name for the doctor banner."""
+    system = platform.system()
+    if system == "Windows":
+        return f"Windows {platform.release()}"
+    if system == "Darwin":
+        ver = platform.mac_ver()[0] or platform.release()
+        return f"macOS {ver}"
+    if system == "Linux":
+        try:
+            distro = platform.freedesktop_os_release().get(
+                "PRETTY_NAME", "Linux"
+            )
+            return distro
+        except (AttributeError, OSError):
+            return "Linux"
+    return system
+
+
+def _install_hint(tool: str) -> str:
+    """Return a platform-appropriate install hint for a given tool."""
+    system = platform.system()
+    hints = {
+        "tesseract": {
+            "Windows": "https://github.com/UB-Mannheim/tesseract/wiki",
+            "Linux": "sudo apt install tesseract-ocr tesseract-ocr-slv",
+            "Darwin": "brew install tesseract tesseract-lang",
+        },
+        "poppler": {
+            "Windows": (
+                "https://github.com/oschwartz10612/poppler-windows/releases"
+            ),
+            "Linux": "sudo apt install poppler-utils",
+            "Darwin": "brew install poppler",
+        },
+        "ollama": {
+            "Windows": "https://ollama.com/download/windows",
+            "Linux": "curl -fsSL https://ollama.com/install.sh | sh",
+            "Darwin": "brew install ollama",
+        },
+    }
+    return hints.get(tool, {}).get(system, "see docs/TROUBLESHOOTING.md")
+
 
 def _check_tesseract_langs(tess_cmd: str | None) -> tuple[bool, str]:
     exe = tess_cmd or shutil.which("tesseract")
@@ -1763,7 +1808,10 @@ def doctor() -> None:
     """Check environment: Python, packages, fonts, Ollama, Tesseract, Poppler."""
     _bootstrap()
     cfg = get_config()
-    console.print(Panel.fit(f"invoicebot doctor  ·  v{__version__}", style="cyan"))
+    console.print(Panel.fit(
+        f"invoicebot doctor  ·  v{__version__}  ·  {_platform_name()}",
+        style="cyan",
+    ))
 
     _line("Python >= 3.11", sys.version_info >= (3, 11), sys.version.split()[0])
 
@@ -1796,9 +1844,18 @@ def doctor() -> None:
         _line("Tesseract languages", slv_ok, lang_info)
     else:
         _line("Tesseract", False, "not installed (needed for OCR)")
+        console.print(
+            f"    [dim]→ Install: {_install_hint('tesseract')}\n"
+            f"    → Or set SMARTDOC_OCR__TESSERACT_CMD in .env[/dim]"
+        )
 
-    _line("Poppler (pdftoppm)", is_poppler_available(),
+    poppler_ok = is_poppler_available()
+    _line("Poppler (pdftoppm)", poppler_ok,
           shutil.which("pdftoppm") or "not in PATH")
+    if not poppler_ok:
+        console.print(
+            f"    [dim]→ Install: {_install_hint('poppler')}[/dim]"
+        )
 
     if is_ollama_available(cfg.ollama.base_url):
         _line("Ollama service", True, cfg.ollama.base_url)
@@ -1809,7 +1866,11 @@ def doctor() -> None:
                   f"run: ollama pull {cfg.ollama.model}")
     else:
         _line("Ollama service", False,
-              f"unreachable at {cfg.ollama.base_url} (run: ollama serve)")
+              f"unreachable at {cfg.ollama.base_url}")
+        console.print(
+            f"    [dim]→ Install: {_install_hint('ollama')}\n"
+            f"    → Start: ollama serve[/dim]"
+        )
 
     _line("prompt (main)", cfg.ollama.prompt_path.exists(), str(cfg.ollama.prompt_path))
     _line("prompt (fallback)", cfg.ollama.fallback_prompt_path.exists(),
