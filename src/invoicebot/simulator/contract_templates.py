@@ -40,7 +40,7 @@ def _render_contract(data: dict, output: Path, regular: str, bold: str) -> None:
     story.append(Paragraph("CONTRACT", st["title"]))
     story.append(Spacer(1, 6 * mm))
 
-    # --- contract meta
+    # --- contract meta (sequential, each field labeled clearly)
     meta_rows = [
         ["Contract number:", data.get("contract_number") or "–"],
         ["Contract date:",   format_date_si(data["contract_date"]) if data.get("contract_date") else "–"],
@@ -57,42 +57,24 @@ def _render_contract(data: dict, output: Path, regular: str, bold: str) -> None:
     story.append(meta)
     story.append(Spacer(1, 8 * mm))
 
-    # --- parties
-    parties = Table(
-        [
-            [
-                Paragraph("PARTY A (Supplier)", st["small"]),
-                Paragraph("PARTY B (Customer)", st["small"]),
-            ],
-            [
-                Paragraph(
-                    f"<b>{data.get('party_a_name', '–')}</b><br/>"
-                    f"VAT ID: {data.get('party_a_vat_id') or '–'}<br/>"
-                    f"{data.get('party_a_address') or '–'}",
-                    st["normal"],
-                ),
-                Paragraph(
-                    f"<b>{data.get('party_b_name', '–')}</b><br/>"
-                    f"VAT ID: {data.get('party_b_vat_id') or '–'}<br/>"
-                    f"{data.get('party_b_address') or '–'}",
-                    st["normal"],
-                ),
-            ],
-        ],
-        colWidths=[85 * mm, 85 * mm],
-    )
-    parties.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#2c3e50")),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("FONTNAME", (0, 0), (-1, 0), bold),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("BOX", (0, 0), (-1, -1), 0.4, colors.HexColor("#bdc3c7")),
-        ("INNERGRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#bdc3c7")),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-        ("LEFTPADDING", (0, 0), (-1, -1), 6),
-    ]))
-    story.append(parties)
+    # --- Party A (Supplier) – SEQUENTIAL, per-field labeled
+    story.append(Paragraph("Party A (Supplier):", st["h2"]))
+    story.append(Paragraph(
+        f"<b>Name:</b> {data.get('party_a_name', '–')}<br/>"
+        f"<b>VAT ID:</b> {data.get('party_a_vat_id') or '–'}<br/>"
+        f"<b>Address:</b> {data.get('party_a_address') or '–'}",
+        st["normal"],
+    ))
+    story.append(Spacer(1, 4 * mm))
+
+    # --- Party B (Customer) – SEQUENTIAL, per-field labeled
+    story.append(Paragraph("Party B (Customer):", st["h2"]))
+    story.append(Paragraph(
+        f"<b>Name:</b> {data.get('party_b_name', '–')}<br/>"
+        f"<b>VAT ID:</b> {data.get('party_b_vat_id') or '–'}<br/>"
+        f"<b>Address:</b> {data.get('party_b_address') or '–'}",
+        st["normal"],
+    ))
     story.append(Spacer(1, 8 * mm))
 
     # --- value & terms
