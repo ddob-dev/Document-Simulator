@@ -7,9 +7,12 @@ from decimal import Decimal
 import pytest
 
 from invoicebot.utils import (
+    CONTRACT_CRITICAL_FIELDS,
     CRITICAL_FIELDS,
     aggregate_accuracy,
+    compare_contract,
     compare_invoice,
+    contract_critical_accuracy,
     critical_accuracy,
     overall_accuracy,
 )
@@ -282,3 +285,141 @@ def test_realistic_imperfect_extraction():
     # Sanity check: overall still strong (most fields correct)
     overall = sum(result.values()) / len(result)
     assert overall >= 0.80
+
+
+
+# ====================================================================
+# Contract comparison (1.2)
+# ====================================================================
+
+
+def _contract(
+    contract_number: str = "CON-2025-0042",
+    *,
+    value: str = "12000.00",
+    party_a: str = "ACME Ltd.",
+    party_b: str = "Customer Inc.",
+    effective_date: str = "2025-04-01",
+    obligations: list[str] | None = None,
+    payment_terms: int = 30,
+) -> dict:
+    if obligations is None:
+        obligations = ["Monthly reporting", "24/7 availability"]
+    return {
+        "contract_number": contract_number,
+        "contract_date": "2025-03-15",
+        "effective_date": effective_date,
+        "end_date": "2026-03-31",
+        "party_a_name": party_a,
+        "party_a_vat_id": "TI12345678",
+        "party_a_address": "Slovenska 1, 1000 Ljubljana",
+        "party_b_name": party_b,
+        "party_b_vat_id": "TI87654321",
+        "party_b_address": "Prešernova 5, 2000 Maribor",
+        "contract_value": value,
+        "currency": "EUR",
+        "payment_terms": payment_terms,
+        "contract_type": "service",
+        "key_obligations": obligations,
+        "termination_terms": "30 days written notice",
+    }
+
+
+def test_contract_perfect_match():
+    c = _contract()
+    result = compare_contract(c, c)
+    assert all(v == 1.0 for v in result.values()), result
+
+
+def test_contract_number_mismatch():
+    result = compare_contract(
+        _contract("CON-2025-0042"), _contract("CON-2025-0099")
+    )
+    assert result["contract_number"] == 0.0
+    assert result["party_a_name"] == 1.0
+
+
+def test_contract_value_within_tolerance():
+    result = compare_contract(
+        _contract(value="12000.00"), _contract(value="12000.01")
+    )
+    assert result["contract_value"] == 1.0
+
+
+def test_contract_value_outside_tolerance():
+    result = compare_contract(
+        _contract(value="12000.00"), _contract(value="12010.00")
+    )
+    assert result["contract_value"] == 0.0
+
+
+def test_contract_payment_terms_match():
+    result = compare_contract(
+        _contract(payment_terms=30), _contract(payment_terms=30)
+    )
+    assert result["payment_terms"] == 1.0
+
+
+def test_contract_payment_terms_mismatch():
+    result = compare_contract(
+        _contract(payment_terms=30), _contract(payment_terms=60)
+    )
+    assert result["payment_terms"] == 0.0
+
+
+def test_contract_payment_terms_string_coerced():
+    """If LLM returns '30' (string), comparator should still match int 30."""
+    predicted = _contract(payment_terms=30)
+    expected = _contract(payment_terms=30)
+    predicted["payment_terms"] = "30"  # string
+    result = compare_contract(predicted, expected)
+    assert result["payment_terms"] == 1.0
+
+
+def test_contract_obligations_count():
+    result = compare_contract(
+        _contract(obligations=["a", "b", "c"]),
+        _contract(obligations=["a", "b", "c"]),
+    )
+    assert result["obligations_count"] == 1.0
+    assert result["obligations_match"] == 1.0
+
+
+def test_contract_obligations_count_mismatch():
+    result = compare_contract(
+        _contract(obligations=["a", "b"]),
+        _contract(obligations=["a", "b", "c"]),
+    )
+    assert result["obligations_count"] == 0.0
+
+
+def test_contract_obligations_partial_match():
+    result = compare_contract(
+        _contract(obligations=["a", "wrong", "c"]),
+        _contract(obligations=["a", "b", "c"]),
+    )
+    # 2 out of 3 match
+    assert abs(result["obligations_match"] - 2 / 3) < 0.01
+
+
+def test_contract_critical_fields_set():
+    agg = {
+        "contract_number": 1.0,
+        "effective_date": 0.9,
+        "party_a_name": 1.0,
+        "party_b_name": 1.0,
+        "contract_value": 0.95,
+        "party_a_address": 0.5,  # not critical
+    }
+    crit = contract_critical_accuracy(agg)
+    assert set(crit.keys()) == set(CONTRACT_CRITICAL_FIELDS)
+    assert crit["contract_number"] == 1.0
+    assert crit["effective_date"] == 0.9
+    assert "party_a_address" not in crit
+
+
+def test_contract_critical_missing_defaults_to_zero():
+    agg = {"contract_number": 1.0}
+    crit = contract_critical_accuracy(agg)
+    assert crit["contract_number"] == 1.0
+    assert crit["contract_value"] == 0.0
