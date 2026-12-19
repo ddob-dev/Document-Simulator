@@ -219,6 +219,22 @@ def process(
         "auto", "--doc-type",
         help="auto | invoice | contract (default: auto).",
     ),
+    prompt_version: str | None = typer.Option(
+        None, "--prompt-version",
+        help="Prompt version override, e.g. 'v2.0' → config/prompts/{doc_type}_v2.0.txt.",
+    ),
+    lang: str | None = typer.Option(
+        None, "--lang",
+        help="Tesseract language(s), e.g. 'deu+eng'. Overrides --ocr-lang and config.",
+    ),
+    model: str | None = typer.Option(
+        None, "--model",
+        help="Ollama model name, e.g. 'llama3.1:8b'. Overrides config.",
+    ),
+    temperature: float | None = typer.Option(
+        None, "--temperature",
+        help="LLM temperature (0.0–1.0). Overrides config.",
+    ),
 ) -> None:
     """Process PDFs: text → OCR → LLM → validate → processed/ or review/ (M7)."""
     _bootstrap()
@@ -232,12 +248,73 @@ def process(
 
     threshold = min_chars if min_chars is not None else cfg.pdf.min_text_chars_for_digital
     dpi = ocr_dpi if ocr_dpi is not None else cfg.ocr.dpi
-    lang = ocr_lang if ocr_lang is not None else cfg.ocr.languages
     tess_cmd = cfg.ocr.tesseract_cmd
     review_thr = (
         review_threshold if review_threshold is not None
         else cfg.validation.confidence_threshold_review
     )
+
+    # ---- Resolve CLI overrides (M1.2-C) ----
+    effective_lang = (
+        lang if lang is not None
+        else (ocr_lang if ocr_lang is not None else cfg.ocr.languages)
+    )
+    effective_model = model if model is not None else cfg.ollama.model
+    effective_temperature = (
+        temperature if temperature is not None else cfg.ollama.temperature
+    )
+
+    # Log overrides (audit trail in logs)
+    if model is not None and model != cfg.ollama.model:
+        logger.info("Model override: {} (was {})", model, cfg.ollama.model)
+    if temperature is not None and temperature != cfg.ollama.temperature:
+        logger.info(
+            "Temperature override: {} (was {})",
+            temperature, cfg.ollama.temperature,
+        )
+    if lang is not None:
+        logger.info("OCR lang override: {} (was {})", lang, cfg.ocr.languages)
+    if prompt_version is not None:
+        logger.info("Prompt version override: {}", prompt_version)
+
+    # ---- Validate --prompt-version upfront (fail fast) ----
+    if prompt_version is not None:
+        checks: list[tuple[str, Path]] = []
+        if doc_type in ("auto", "invoice"):
+            checks.append(
+                ("invoice", Path(f"config/prompts/invoice_{prompt_version}.txt"))
+            )
+        if doc_type in ("auto", "contract"):
+            checks.append(
+                ("contract", Path(f"config/prompts/contract_{prompt_version}.txt"))
+            )
+        missing = [(dt, p) for dt, p in checks if not p.exists()]
+
+        def _list_available_prompts() -> None:
+            console.print("\n[dim]Available prompts in config/prompts/:[/dim]")
+            prompts_dir = Path("config/prompts")
+            if prompts_dir.exists():
+                for f in sorted(prompts_dir.glob("*.txt")):
+                    console.print(f"[dim]  • {f.name}[/dim]")
+
+        if doc_type == "auto" and len(missing) == len(checks):
+            console.print(
+                f"[red]✗ No prompt files found for --prompt-version "
+                f"{prompt_version!r}[/red]"
+            )
+            for _dt, p in checks:
+                console.print(f"[red]   {p}[/red]")
+            _list_available_prompts()
+            raise typer.Exit(code=2)
+        elif doc_type != "auto" and missing:
+            console.print(
+                f"[red]✗ Prompt file not found for --prompt-version "
+                f"{prompt_version!r}:[/red]"
+            )
+            for _dt, p in missing:
+                console.print(f"[red]   {p}[/red]")
+            _list_available_prompts()
+            raise typer.Exit(code=2)
 
     shared_llm = None
     warmup_ms = 0
@@ -248,7 +325,7 @@ def process(
                 Panel.fit(
                     f"[red]Ollama not reachable at {cfg.ollama.base_url}[/red]\n\n"
                     f"  Start it: [cyan]ollama serve[/cyan]\n"
-                    f"  Pull model: [cyan]ollama pull {cfg.ollama.model}[/cyan]\n\n"
+                    f"  Pull model: [cyan]ollama pull {effective_model}[/cyan]\n\n"
                     f"Or run with [cyan]--no-llm[/cyan] to skip LLM extraction.",
                     title="⚠️  Ollama required",
                     style="red",
@@ -256,18 +333,18 @@ def process(
             )
             raise typer.Exit(code=3)
 
-        if not has_model(cfg.ollama.model, cfg.ollama.base_url):
+        if not has_model(effective_model, cfg.ollama.base_url):
             console.print(
-                f"[yellow]⚠ Model {cfg.ollama.model} not found in Ollama.[/yellow]\n"
-                f"  Run: [cyan]ollama pull {cfg.ollama.model}[/cyan]"
+                f"[yellow]⚠ Model {effective_model} not found in Ollama.[/yellow]\n"
+                f"  Run: [cyan]ollama pull {effective_model}[/cyan]"
             )
 
         # v1.1 / A': single LLM instance with extended keep_alive,
         # pre-warmed so the first document isn't penalised.
         shared_llm = create_llm(
             base_url=cfg.ollama.base_url,
-            model=cfg.ollama.model,
-            temperature=cfg.ollama.temperature,
+            model=effective_model,
+            temperature=effective_temperature,
             num_ctx=cfg.ollama.num_ctx,
             timeout_s=cfg.ollama.timeout_s,
         )
@@ -364,7 +441,7 @@ def process(
                 status.update(f"[cyan]OCR {i}/{len(pdfs)}: {pdf.name}[/cyan]")
                 try:
                     ocr_result = extract_text_ocr(
-                        pdf, tesseract_cmd=tess_cmd, lang=lang,
+                        pdf, tesseract_cmd=tess_cmd, lang=effective_lang,
                         dpi=dpi, psm=cfg.ocr.psm,
                     )
                     text = ocr_result.text
@@ -414,14 +491,19 @@ def process(
                 status.update(f"[cyan]LLM {i}/{len(pdfs)}: {pdf.name}[/cyan]")
                 try:
                     if effective_doc_type == "invoice":
+                        prompt_path = (
+                            Path(f"config/prompts/invoice_{prompt_version}.txt")
+                            if prompt_version is not None
+                            else cfg.ollama.prompt_path
+                        )
                         llm_result = extract_invoice(
                             text,
                             base_url=cfg.ollama.base_url,
-                            model=cfg.ollama.model,
-                            temperature=cfg.ollama.temperature,
+                            model=effective_model,
+                            temperature=effective_temperature,
                             num_ctx=cfg.ollama.num_ctx,
                             timeout_s=cfg.ollama.timeout_s,
-                            prompt_path=cfg.ollama.prompt_path,
+                            prompt_path=prompt_path,
                             fallback_prompt_path=cfg.ollama.fallback_prompt_path,
                             min_text_chars=cfg.ollama.min_text_chars,
                             llm=shared_llm,
@@ -430,13 +512,21 @@ def process(
                         validate_fn = validate_invoice
                         log_id = getattr(doc_obj, "invoice_number", "?")
                     else:  # contract
+                        prompt_path = (
+                            Path(f"config/prompts/contract_{prompt_version}.txt")
+                            if prompt_version is not None
+                            else Path("config/prompts/contract_v1.0.txt")
+                        )
+                        fallback_path = Path("config/prompts/contract_simple.txt")
                         llm_result = extract_contract(
                             text,
                             base_url=cfg.ollama.base_url,
-                            model=cfg.ollama.model,
-                            temperature=cfg.ollama.temperature,
+                            model=effective_model,
+                            temperature=effective_temperature,
                             num_ctx=cfg.ollama.num_ctx,
                             timeout_s=cfg.ollama.timeout_s,
+                            prompt_path=prompt_path,
+                            fallback_prompt_path=fallback_path,
                             min_text_chars=cfg.ollama.min_text_chars,
                             llm=shared_llm,
                         )
