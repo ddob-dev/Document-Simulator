@@ -12,6 +12,7 @@ from .llm_extractor import (
     is_ollama_available,
     warm_up_llm,
 )
+from .doc_classifier import classify_document
 from .ocr import OCRError, OCRResult, extract_text as extract_text_ocr
 from .pdf_text import (
     PDFExtractionError,
@@ -42,4 +43,6 @@ __all__ = [
     "has_model",
     "create_llm",
     "warm_up_llm",
+    # classifier
+    "classify_document",
 ]
