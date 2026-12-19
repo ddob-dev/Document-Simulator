@@ -291,3 +291,213 @@ def test_csv_empty_records(tmp_path: Path):
         lines = f.readlines()
     # Only header
     assert len(lines) == 1
+
+# ====================================================================
+# Contract export tests (v1.2)
+# ====================================================================
+
+
+def _contract_record(
+    doc_id: str = "con111",
+    contract_number: str = "CON-2025-0042",
+    *,
+    confidence: float = 1.0,
+    needs_review: bool = False,
+    warnings: list[str] | None = None,
+    n_obligations: int = 3,
+    value: str = "12000.00",
+) -> dict:
+    obligations = [f"Obligation {i}" for i in range(1, n_obligations + 1)]
+    return {
+        "stage": "validated" if not needs_review else "needs_review",
+        "doc_type": "contract",
+        "method": "digital",
+        "doc_id": doc_id,
+        "source_path": f"inbox/{contract_number}.pdf",
+        "extracted_at": "2025-03-15T10:30:00",
+        "page_count": 1,
+        "char_count": 500,
+        "ocr_required": False,
+        "text": "...",
+        "invoice": None,
+        "contract": {
+            "contract_number": contract_number,
+            "contract_date": "2025-03-15",
+            "effective_date": "2025-04-01",
+            "end_date": "2026-03-31",
+            "party_a_name": "ACME Ltd.",
+            "party_a_vat_id": "TI12345678",
+            "party_a_address": "Slovenska 1, 1000 Ljubljana",
+            "party_b_name": "Customer Inc.",
+            "party_b_vat_id": "TI87654321",
+            "party_b_address": "Prešernova 5, 2000 Maribor",
+            "contract_value": value,
+            "currency": "EUR",
+            "payment_terms": 30,
+            "contract_type": "service",
+            "key_obligations": obligations,
+            "termination_terms": "30 days written notice",
+        },
+        "llm": {
+            "model": "qwen2.5:7b",
+            "prompt_version": "contract_v1.0",
+            "temperature": 0.0,
+            "retries": 0,
+            "fallback_used": False,
+            "duration_ms": 1234,
+            "raw_response": "{}",
+        },
+        "validation": {
+            "confidence": confidence,
+            "warnings": warnings or [],
+            "needs_review": needs_review,
+            "critical_missing": [],
+        },
+    }
+
+
+def test_excel_contract_creates_two_sheets(tmp_path: Path):
+    out = tmp_path / "contracts.xlsx"
+    export_to_excel(
+        [_contract_record("a"), _contract_record("b", "CON-2025-0043")],
+        out,
+        doc_type="contract",
+    )
+    assert out.exists()
+
+    wb = load_workbook(out)
+    assert set(wb.sheetnames) == {"Contracts", "Contract Items"}
+
+
+def test_excel_contract_header_row(tmp_path: Path):
+    out = tmp_path / "contracts.xlsx"
+    export_to_excel([_contract_record()], out, doc_type="contract")
+    wb = load_workbook(out)
+
+    ws = wb["Contracts"]
+    headers = [cell.value for cell in ws[1]]
+    assert "contract_number" in headers
+    assert "party_a_name" in headers
+    assert "party_b_name" in headers
+    assert "contract_value" in headers
+    assert "payment_terms" in headers
+    assert "obligations_count" in headers
+    assert "confidence" in headers
+
+    ws_items = wb["Contract Items"]
+    item_headers = [cell.value for cell in ws_items[1]]
+    assert item_headers == ["doc_id", "contract_number", "item_no", "obligation"]
+
+
+def test_excel_contract_row_count(tmp_path: Path):
+    out = tmp_path / "contracts.xlsx"
+    export_to_excel(
+        [_contract_record("a", n_obligations=3),
+         _contract_record("b", "CON-2025-0043", n_obligations=5)],
+        out,
+        doc_type="contract",
+    )
+    wb = load_workbook(out)
+    assert wb["Contracts"].max_row == 3  # header + 2 contracts
+    assert wb["Contract Items"].max_row == 9  # header + 3 + 5 obligations
+
+
+def test_excel_contract_value_numeric(tmp_path: Path):
+    out = tmp_path / "contracts.xlsx"
+    export_to_excel([_contract_record(value="12000.00")], out, doc_type="contract")
+    wb = load_workbook(out)
+    ws = wb["Contracts"]
+    headers = [c.value for c in ws[1]]
+    col_idx = headers.index("contract_value") + 1
+    cell = ws.cell(row=2, column=col_idx)
+    assert isinstance(cell.value, (int, float))
+    assert cell.value == 12000.0
+
+
+def test_excel_contract_payment_terms_int(tmp_path: Path):
+    out = tmp_path / "contracts.xlsx"
+    export_to_excel([_contract_record()], out, doc_type="contract")
+    wb = load_workbook(out)
+    ws = wb["Contracts"]
+    headers = [c.value for c in ws[1]]
+    col_idx = headers.index("payment_terms") + 1
+    cell = ws.cell(row=2, column=col_idx)
+    assert cell.value == 30
+    assert isinstance(cell.value, int)
+
+
+def test_excel_contract_dates_as_dates(tmp_path: Path):
+    out = tmp_path / "contracts.xlsx"
+    export_to_excel([_contract_record()], out, doc_type="contract")
+    wb = load_workbook(out)
+    ws = wb["Contracts"]
+    headers = [c.value for c in ws[1]]
+    for fld in ("contract_date", "effective_date", "end_date"):
+        col_idx = headers.index(fld) + 1
+        cell = ws.cell(row=2, column=col_idx)
+        assert cell.value is not None
+        assert hasattr(cell.value, "year")
+
+
+def test_excel_contract_skips_records_without_contract(tmp_path: Path):
+    records = [
+        _contract_record("a"),
+        {"doc_id": "b"},  # no contract
+        {"doc_id": "c", "contract": None},
+    ]
+    out = tmp_path / "contracts.xlsx"
+    export_to_excel(records, out, doc_type="contract")
+    wb = load_workbook(out)
+    assert wb["Contracts"].max_row == 2  # header + 1 valid
+
+
+def test_csv_contract_creates_file(tmp_path: Path):
+    out = tmp_path / "contracts.csv"
+    export_to_csv([_contract_record()], out, doc_type="contract")
+    assert out.exists()
+
+
+def test_csv_contract_headers(tmp_path: Path):
+    out = tmp_path / "contracts.csv"
+    export_to_csv([_contract_record()], out, doc_type="contract")
+    with out.open(encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f, delimiter=";")
+        rows = list(reader)
+
+    assert "contract_number" in reader.fieldnames
+    assert "party_a_name" in reader.fieldnames
+    assert "party_b_name" in reader.fieldnames
+    assert "obligations_json" in reader.fieldnames
+    assert "termination_terms" in reader.fieldnames
+    assert len(rows) == 1
+
+
+def test_csv_contract_obligations_serialized(tmp_path: Path):
+    out = tmp_path / "contracts.csv"
+    export_to_csv(
+        [_contract_record(n_obligations=3)], out, doc_type="contract"
+    )
+    with out.open(encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f, delimiter=";"))
+
+    obligations = json.loads(rows[0]["obligations_json"])
+    assert isinstance(obligations, list)
+    assert len(obligations) == 3
+    assert obligations[0] == "Obligation 1"
+
+
+def test_csv_contract_skips_invalid(tmp_path: Path):
+    records = [_contract_record("a"), {"doc_id": "b"}]
+    out = tmp_path / "contracts.csv"
+    export_to_csv(records, out, doc_type="contract")
+    with out.open(encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f, delimiter=";"))
+    assert len(rows) == 1
+
+
+def test_export_default_doc_type_still_invoice(tmp_path: Path):
+    """Backwards compat: no doc_type → invoice (uses invoice columns)."""
+    out = tmp_path / "test.xlsx"
+    export_to_excel([_record()], out)  # no doc_type
+    wb = load_workbook(out)
+    assert set(wb.sheetnames) == {"Invoices", "Line Items"}

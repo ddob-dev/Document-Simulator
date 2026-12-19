@@ -270,3 +270,142 @@ def test_skips_records_without_invoice(tmp_path: Path):
         result = export_to_gsheets(records, cfg)
 
     assert result.invoices_written == 1  # only record with invoice
+
+# ---------------------------------------------------------------- contract gsheets (V 1.2)
+
+
+def _contract_record(
+    doc_id: str = "con111",
+    contract_number: str = "CON-2025-0042",
+) -> dict:
+    return {
+        "stage": "validated",
+        "doc_type": "contract",
+        "method": "digital",
+        "doc_id": doc_id,
+        "source_path": f"inbox/{contract_number}.pdf",
+        "extracted_at": "2025-03-15T10:30:00",
+        "page_count": 1,
+        "char_count": 500,
+        "ocr_required": False,
+        "text": "...",
+        "invoice": None,
+        "contract": {
+            "contract_number": contract_number,
+            "contract_date": "2025-03-15",
+            "effective_date": "2025-04-01",
+            "end_date": "2026-03-31",
+            "party_a_name": "ACME Ltd.",
+            "party_a_vat_id": "TI12345678",
+            "party_a_address": "Slovenska 1, 1000 Ljubljana",
+            "party_b_name": "Customer Inc.",
+            "party_b_vat_id": "TI87654321",
+            "party_b_address": "Prešernova 5, 2000 Maribor",
+            "contract_value": "12000.00",
+            "currency": "EUR",
+            "payment_terms": 30,
+            "contract_type": "service",
+            "key_obligations": ["Obligation 1", "Obligation 2"],
+            "termination_terms": "30 days written notice",
+        },
+        "llm": {
+            "model": "qwen2.5:7b",
+            "prompt_version": "contract_v1.0",
+            "temperature": 0.0,
+            "retries": 0,
+            "fallback_used": False,
+            "duration_ms": 1234,
+            "raw_response": "{}",
+        },
+        "validation": {
+            "confidence": 1.0,
+            "warnings": [],
+            "needs_review": False,
+            "critical_missing": [],
+        },
+    }
+
+
+def test_gsheets_contract_dry_run(tmp_path: Path):
+    cfg = _config(tmp_path)
+    records = [_contract_record("a"), _contract_record("b", "CON-2025-0043")]
+
+    with patch(
+        "invoicebot.exporters.gsheets.GSCredentials"
+    ) as mock_creds, patch(
+        "invoicebot.exporters.gsheets.gspread"
+    ) as mock_gs:
+        result = export_to_gsheets(records, cfg, dry_run=True, doc_type="contract")
+
+    mock_creds.from_service_account_file.assert_not_called()
+    mock_gs.authorize.assert_not_called()
+
+    assert result.invoices_written == 2
+    assert result.lines_written == 4  # 2 obligations per contract
+    assert "FAKE_SPREADSHEET_ID" in result.spreadsheet_url
+
+
+def test_gsheets_contract_writes_correct_tabs(tmp_path: Path):
+    cfg = _config(tmp_path)
+    records = [_contract_record()]
+
+    mock_ws_contracts = MagicMock()
+    mock_ws_items = MagicMock()
+    mock_sh = MagicMock()
+    mock_sh.worksheet.side_effect = [mock_ws_contracts, mock_ws_items]
+
+    mock_client = MagicMock()
+    mock_client.open_by_key.return_value = mock_sh
+
+    with patch(
+        "invoicebot.exporters.gsheets.GSCredentials.from_service_account_file",
+        return_value=MagicMock(),
+    ), patch(
+        "invoicebot.exporters.gsheets.gspread.authorize",
+        return_value=mock_client,
+    ):
+        result = export_to_gsheets(records, cfg, doc_type="contract")
+
+    assert result.invoices_written == 1
+    # Both contract worksheets written
+    mock_ws_contracts.update.assert_called_once()
+    mock_ws_items.update.assert_called_once()
+
+    # Header row check
+    contracts_update = mock_ws_contracts.update.call_args
+    values = contracts_update.kwargs.get("values") or contracts_update.args[0]
+    header = values[0]
+    assert "contract_number" in header
+    assert "party_a_name" in header
+    assert "contract_value" in header
+
+
+def test_gsheets_contract_worksheet_not_found_creates(tmp_path: Path):
+    import gspread as real_gspread
+    cfg = _config(tmp_path)
+    records = [_contract_record()]
+
+    mock_ws = MagicMock()
+    mock_sh = MagicMock()
+    mock_sh.worksheet.side_effect = real_gspread.WorksheetNotFound("Contracts")
+    mock_sh.add_worksheet.return_value = mock_ws
+
+    mock_client = MagicMock()
+    mock_client.open_by_key.return_value = mock_sh
+
+    with patch(
+        "invoicebot.exporters.gsheets.GSCredentials.from_service_account_file",
+        return_value=MagicMock(),
+    ), patch(
+        "invoicebot.exporters.gsheets.gspread.authorize",
+        return_value=mock_client,
+    ):
+        export_to_gsheets(records, cfg, doc_type="contract")
+
+    assert mock_sh.add_worksheet.call_count == 2
+
+
+def test_gsheets_invalid_doc_type(tmp_path: Path):
+    cfg = _config(tmp_path)
+    with pytest.raises(GSheetsError, match="Invalid doc_type"):
+        export_to_gsheets([], cfg, doc_type="bogus")
