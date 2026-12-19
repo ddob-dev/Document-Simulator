@@ -51,10 +51,18 @@ class LLMResult:
 # ---------------------------------------------------------------- helpers
 
 
-_SYSTEM_PROMPT = (
+_SYSTEM_PROMPT_INVOICE = (
     "You are a precise invoice data extraction assistant. "
     "Always return ONLY a valid JSON object, without extra text."
 )
+
+_SYSTEM_PROMPT_CONTRACT = (
+    "You are a precise contract data extraction assistant. "
+    "Always return ONLY a valid JSON object, without extra text."
+)
+
+# Backwards compat – default used by legacy callers
+_SYSTEM_PROMPT = _SYSTEM_PROMPT_INVOICE
 
 # Default keep_alive extended to 30 minutes so the model stays
 # loaded throughout a batch run (feature A', v1.1).
@@ -97,8 +105,15 @@ def _call_llm(llm, system_prompt: str, user_prompt: str) -> str:
     return getattr(response, "content", None) or str(response)
 
 
-def _render_prompt(template: str, invoice_text: str) -> str:
-    return template.replace("{invoice_text}", invoice_text)
+def _render_prompt(template: str, text: str) -> str:
+    """Substitute the text placeholder.
+
+    Supports both ``{invoice_text}`` and ``{contract_text}`` placeholders
+    so a single function works for any doc_type.
+    """
+    result = template.replace("{invoice_text}", text)
+    result = result.replace("{contract_text}", text)
+    return result
 
 
 # ---------------------------------------------------------------- LLM factory
@@ -112,22 +127,26 @@ def create_llm(
     num_ctx: int = 8192,
     timeout_s: int = 120,
     keep_alive: str = DEFAULT_KEEP_ALIVE,
+    format_schema: dict | None = None,   # ← NEW
 ):
-    """Create a ChatOllama instance with extended keep_alive.
+    """Create a ChatOllama instance.
 
-    A longer keep_alive keeps the model loaded in Ollama's memory
-    between requests, avoiding cold-start latency during a batch run.
+    Args:
+        format_schema: Optional JSON schema dict for structured output.
+            If provided, Ollama constrains the output to match this schema,
+            preventing fabrication. If None, uses generic JSON mode.
     """
     if ChatOllama is None:
         raise LLMExtractionError(
             "langchain-ollama not installed. Run: pip install langchain-ollama"
         )
+    fmt = format_schema if format_schema is not None else "json"
     return ChatOllama(
         model=model,
         base_url=base_url,
         temperature=temperature,
         num_ctx=num_ctx,
-        format="json",
+        format=fmt,
         timeout=timeout_s,
         keep_alive=keep_alive,
     )
@@ -239,15 +258,8 @@ def extract_invoice(
         fallback_prompt = _load_prompt(fallback_prompt_path)
 
     def _build(attempt_temp: float):
-        """Return an LLM instance for this attempt.
-
-        Notes:
-            ChatOllama is a Pydantic model, so we use ``model_copy`` to
-            vary temperature per attempt while reusing the same instance
-            (and the same loaded model in Ollama). ``bind()`` does NOT
-            work for ``temperature`` because Ollama's client expects it
-            inside ``options``, not as a top-level kwarg.
-        """
+        """Return an LLM instance for this attempt."""
+        schema = Invoice.model_json_schema()
         if llm is not None:
             current = getattr(llm, "temperature", None)
             if current is not None and float(current) == float(attempt_temp):
@@ -255,14 +267,15 @@ def extract_invoice(
             try:
                 return llm.model_copy(update={"temperature": attempt_temp})
             except Exception:
-                # Fallback: build a fresh instance
                 return create_llm(
                     base_url=base_url, model=model, temperature=attempt_temp,
                     num_ctx=num_ctx, timeout_s=timeout_s, keep_alive=keep_alive,
+                    format_schema=schema,
                 )
         return create_llm(
             base_url=base_url, model=model, temperature=attempt_temp,
             num_ctx=num_ctx, timeout_s=timeout_s, keep_alive=keep_alive,
+            format_schema=schema,
         )
 
     # Build the attempt schedule
@@ -284,7 +297,7 @@ def extract_invoice(
             logger.debug("LLM attempt: {} (temp={}, model={})", label, temp, model_name)
 
             start = time.monotonic()
-            raw_response = _call_llm(attempt_llm, _SYSTEM_PROMPT, user_prompt)
+            raw_response = _call_llm(attempt_llm, _SYSTEM_PROMPT_INVOICE, user_prompt)
             duration_ms = int((time.monotonic() - start) * 1000)
 
             data = _extract_json_object(raw_response)
@@ -386,6 +399,7 @@ def extract_contract(
         fallback_prompt = _load_prompt(fallback_prompt_path)
 
     def _build(attempt_temp: float):
+        schema = Contract.model_json_schema()
         if llm is not None:
             current = getattr(llm, "temperature", None)
             if current is not None and float(current) == float(attempt_temp):
@@ -396,10 +410,12 @@ def extract_contract(
                 return create_llm(
                     base_url=base_url, model=model, temperature=attempt_temp,
                     num_ctx=num_ctx, timeout_s=timeout_s, keep_alive=keep_alive,
+                    format_schema=schema,
                 )
         return create_llm(
             base_url=base_url, model=model, temperature=attempt_temp,
             num_ctx=num_ctx, timeout_s=timeout_s, keep_alive=keep_alive,
+            format_schema=schema,
         )
 
     attempts: list[tuple[str, str, float, bool]] = [
@@ -423,7 +439,7 @@ def extract_contract(
             )
 
             start = time.monotonic()
-            raw_response = _call_llm(attempt_llm, _SYSTEM_PROMPT, user_prompt)
+            raw_response = _call_llm(attempt_llm, _SYSTEM_PROMPT_CONTRACT, user_prompt)
             duration_ms = int((time.monotonic() - start) * 1000)
 
             data = _extract_json_object(raw_response)
