@@ -46,9 +46,12 @@ from invoicebot.logging import setup_logging
 from invoicebot.simulator import generate
 from invoicebot.simulator.fonts import find_fonts
 from invoicebot.utils import (
+    CONTRACT_CRITICAL_FIELDS,
     CRITICAL_FIELDS,
     aggregate_accuracy,
+    compare_contract,
     compare_invoice,
+    contract_critical_accuracy,
     critical_accuracy,
     doc_id_from_path,
     ensure_dir,
@@ -1288,15 +1291,19 @@ def _load_exportable_records(
 # ---------------------------------------------------------------------- benchmark
 @app.command()
 def benchmark(
-    count: int = typer.Option(20, "--count", "-n", help="Number of invoices to benchmark."),
+    count: int = typer.Option(20, "--count", "-n", help="Number of documents to benchmark."),
     seed: int = typer.Option(42, "--seed", "-s", help="Random seed for simulator."),
     threshold: float = typer.Option(
         0.90, "--threshold", "-t",
         help="Pass/fail threshold for critical fields (0.0–1.0).",
     ),
     out: Path = typer.Option(Path("benchmark"), "--out", "-o", help="Output directory."),
-    limit: int | None = typer.Option(None, "--limit", "-L", help="Limit processed invoices (for smoke runs)."),
-    verbose: bool = typer.Option(False, "--verbose", help="Show per-invoice failure details."),
+    limit: int | None = typer.Option(None, "--limit", "-L", help="Limit processed documents (for smoke runs)."),
+    verbose: bool = typer.Option(False, "--verbose", help="Show per-document failure details."),
+    doc_type: str = typer.Option(
+        "invoice", "--doc-type",
+        help="invoice | contract | mixed (mixed = alternate inv/con).",
+    ),
 ) -> None:
     """E2E benchmark: generate → process → compare against ground truth."""
     _bootstrap()
@@ -1307,6 +1314,11 @@ def benchmark(
         raise typer.Exit(code=2)
     if not (0.0 < threshold <= 1.0):
         console.print("[red]✗ --threshold must be in (0.0, 1.0][/red]")
+        raise typer.Exit(code=2)
+    if doc_type not in ("invoice", "contract", "mixed"):
+        console.print(
+            "[red]✗ --doc-type must be invoice, contract, or mixed[/red]"
+        )
         raise typer.Exit(code=2)
 
     # ---------------------------------------------------------- pre-flight
@@ -1333,11 +1345,14 @@ def benchmark(
     ensure_dir(out)
     sim_dir = out / "simulated"
     console.print(
-        f"[cyan]1/3[/cyan] Generating [bold]{count}[/bold] invoice(s) "
-        f"→ [dim]{sim_dir}[/dim]"
+        f"[cyan]1/3[/cyan] Generating [bold]{count}[/bold] {doc_type} "
+        f"document(s) → [dim]{sim_dir}[/dim]"
     )
     with console.status("[cyan]Simulating…[/cyan]"):
-        generate(count=count, out_dir=sim_dir, seed=seed, with_scans=False)
+        generate(
+            count=count, out_dir=sim_dir, seed=seed,
+            with_scans=False, doc_type=doc_type,
+        )
 
     pdfs = sorted((sim_dir / "pdf").glob("*.pdf"))
     if limit is not None and limit > 0:
@@ -1354,9 +1369,9 @@ def benchmark(
 
     results: list[dict] = []
     errors: list[tuple[str, str]] = []
+    classification_stats = {"correct": 0, "total": 0}
 
     # v1.1 / A': single LLM instance reused across the batch.
-    # No warm-up here so benchmark timings stay comparable to v1.0.
     shared_llm = create_llm(
         base_url=cfg.ollama.base_url,
         model=cfg.ollama.model,
@@ -1376,28 +1391,66 @@ def benchmark(
                     errors.append((pdf.name, f"needs OCR ({text_result.method})"))
                     continue
 
-                llm_result = extract_invoice(
-                    text_result.text,
-                    base_url=cfg.ollama.base_url,
-                    model=cfg.ollama.model,
-                    temperature=cfg.ollama.temperature,
-                    num_ctx=cfg.ollama.num_ctx,
-                    timeout_s=cfg.ollama.timeout_s,
-                    prompt_path=cfg.ollama.prompt_path,
-                    fallback_prompt_path=cfg.ollama.fallback_prompt_path,
-                    min_text_chars=cfg.ollama.min_text_chars,
-                    llm=shared_llm,   # v1.1 / A': reuse instance
-                )
+                # --- determine which extractor to call
+                if doc_type == "mixed":
+                    effective_doc_type, signals = classify_document(
+                        text_result.text
+                    )
+                    # Compare classifier to actual ground-truth type
+                    gt_path = sim_dir / "ground_truth" / f"{pdf.stem}.json"
+                    if gt_path.exists():
+                        # Prefix tells the truth in this simulator
+                        expected_dt = (
+                            "contract" if pdf.stem.startswith("CON-")
+                            else "invoice"
+                        )
+                        classification_stats["total"] += 1
+                        if effective_doc_type == expected_dt:
+                            classification_stats["correct"] += 1
+                elif doc_type == "contract":
+                    effective_doc_type = "contract"
+                else:
+                    effective_doc_type = "invoice"
+
+                # --- call the appropriate extractor
+                if effective_doc_type == "invoice":
+                    llm_result = extract_invoice(
+                        text_result.text,
+                        base_url=cfg.ollama.base_url,
+                        model=cfg.ollama.model,
+                        temperature=cfg.ollama.temperature,
+                        num_ctx=cfg.ollama.num_ctx,
+                        timeout_s=cfg.ollama.timeout_s,
+                        prompt_path=cfg.ollama.prompt_path,
+                        fallback_prompt_path=cfg.ollama.fallback_prompt_path,
+                        min_text_chars=cfg.ollama.min_text_chars,
+                        llm=shared_llm,
+                    )
+                    predicted = llm_result.invoice.model_dump(mode="json")
+                else:
+                    llm_result = extract_contract(
+                        text_result.text,
+                        base_url=cfg.ollama.base_url,
+                        model=cfg.ollama.model,
+                        temperature=cfg.ollama.temperature,
+                        num_ctx=cfg.ollama.num_ctx,
+                        timeout_s=cfg.ollama.timeout_s,
+                        min_text_chars=cfg.ollama.min_text_chars,
+                        llm=shared_llm,
+                    )
+                    predicted = llm_result.contract.model_dump(mode="json")
 
                 gt_path = sim_dir / "ground_truth" / f"{pdf.stem}.json"
                 if not gt_path.exists():
-                    errors.append((pdf.name, f"ground truth not found: {gt_path.name}"))
+                    errors.append(
+                        (pdf.name, f"ground truth not found: {gt_path.name}")
+                    )
                     continue
                 gt = json.loads(gt_path.read_text(encoding="utf-8"))
 
-                predicted = llm_result.invoice.model_dump(mode="json")
                 results.append({
                     "name": pdf.stem,
+                    "doc_type": effective_doc_type,
                     "predicted": predicted,
                     "expected": gt,
                     "duration_ms": llm_result.duration_ms,
@@ -1412,7 +1465,7 @@ def benchmark(
     if not results:
         console.print(
             Panel.fit(
-                "[red]No invoices could be processed.[/red]\n"
+                "[red]No documents could be processed.[/red]\n"
                 f"Errors: {len(errors)}",
                 title="❌ Benchmark failed",
                 style="red",
@@ -1424,19 +1477,51 @@ def benchmark(
 
     # ---------------------------------------------------------- 3. compare
     console.print("[cyan]3/3[/cyan] Comparing against ground truth…")
-    per_record = [compare_invoice(r["predicted"], r["expected"]) for r in results]
+
+    per_record: list[dict[str, float]] = []
+    for r in results:
+        if r["doc_type"] == "invoice":
+            per_record.append(compare_invoice(r["predicted"], r["expected"]))
+        else:
+            per_record.append(compare_contract(r["predicted"], r["expected"]))
+
     agg = aggregate_accuracy(per_record)
     overall = overall_accuracy(agg)
-    critical = critical_accuracy(agg)
-    worst_critical = min(critical.values())
+
+    # Critical fields differ by doc type; use the right one
+    if doc_type == "contract":
+        critical = contract_critical_accuracy(agg)
+    elif doc_type == "invoice":
+        critical = critical_accuracy(agg)
+    else:  # mixed – combine both sets
+        inv_crit = critical_accuracy(agg)
+        con_crit = contract_critical_accuracy(agg)
+        # Only include keys that were actually measured
+        critical = {}
+        for k, v in inv_crit.items():
+            if k in agg:
+                critical[k] = v
+        for k, v in con_crit.items():
+            if k in agg:
+                critical[k] = v
+
+    worst_critical = min(critical.values()) if critical else 0.0
     passed = worst_critical >= threshold
 
+    # Optional classifier accuracy (mixed only)
+    classifier_accuracy = None
+    if doc_type == "mixed" and classification_stats["total"] > 0:
+        classifier_accuracy = (
+            classification_stats["correct"] / classification_stats["total"]
+        )
+
     # ---------------------------------------------------------- save results
-    result_file = out / f"results_seed{seed}_{len(results)}inv.json"
+    result_file = out / f"results_seed{seed}_{len(results)}doc_{doc_type}.json"
     result_file.write_text(
         json.dumps({
             "seed": seed,
             "count": len(results),
+            "doc_type": doc_type,
             "errors": [{"name": n, "error": e} for n, e in errors],
             "aggregated": agg,
             "overall": overall,
@@ -1444,9 +1529,11 @@ def benchmark(
             "threshold": threshold,
             "passed": passed,
             "model": cfg.ollama.model,
+            "classifier_accuracy": classifier_accuracy,
             "per_record": [
                 {
                     "name": r["name"],
+                    "doc_type": r["doc_type"],
                     "duration_ms": r["duration_ms"],
                     "retries": r["retries"],
                     "fallback_used": r["fallback_used"],
@@ -1459,7 +1546,10 @@ def benchmark(
     )
 
     # ---------------------------------------------------------- print
-    _print_benchmark(results, agg, overall, critical, threshold, passed, errors, verbose, result_file)
+    _print_benchmark(
+        results, agg, overall, critical, threshold, passed,
+        errors, verbose, result_file, doc_type, classifier_accuracy,
+    )
 
     if not passed:
         raise typer.Exit(code=1)
@@ -1475,9 +1565,20 @@ def _print_benchmark(
     errors: list[tuple[str, str]],
     verbose: bool,
     result_file: Path,
+    doc_type: str = "invoice",
+    classifier_accuracy: float | None = None,
 ) -> None:
+    # Which fields are "critical" for display
+    critical_fields_set: set[str] = (
+        set(CONTRACT_CRITICAL_FIELDS)
+        if doc_type == "contract"
+        else set(CRITICAL_FIELDS)
+        if doc_type == "invoice"
+        else set(CRITICAL_FIELDS) | set(CONTRACT_CRITICAL_FIELDS)
+    )
+
     # --- per-field accuracy table (worst first)
-    t = Table(title=f"📊 Field-level accuracy ({len(results)} invoice(s))")
+    t = Table(title=f"📊 Field-level accuracy ({len(results)} document(s))")
     t.add_column("Field", style="cyan")
     t.add_column("Accuracy", justify="right")
     t.add_column("", justify="left", style="dim")
@@ -1487,7 +1588,7 @@ def _print_benchmark(
         color = "green" if acc >= threshold else "yellow" if acc >= 0.7 else "red"
         bar_len = int(acc * 20)
         bar = "█" * bar_len + "░" * (20 - bar_len)
-        critical_marker = "🔑" if field in CRITICAL_FIELDS else "  "
+        critical_marker = "🔑" if field in critical_fields_set else "  "
         t.add_row(
             f"{critical_marker} {field}",
             f"[{color}]{acc * 100:5.1f}%[/{color}]",
@@ -1500,28 +1601,49 @@ def _print_benchmark(
     ct.add_column("Field", style="cyan")
     ct.add_column("Accuracy", justify="right")
     ct.add_column("Status")
-    for field in CRITICAL_FIELDS:
-        acc = critical.get(field, 0.0)
+    for field in sorted(critical):
+        acc = critical[field]
         ok = acc >= threshold
         color = "green" if ok else "red"
         ct.add_row(field, f"[{color}]{acc * 100:5.1f}%[/{color}]",
                    f"[{color}]{'✓' if ok else '✗'}[/{color}]")
     console.print(ct)
 
-    # --- per-invoice summary (if verbose)
+    # --- classifier accuracy (mixed only)
+    if classifier_accuracy is not None:
+        color = (
+            "green" if classifier_accuracy >= threshold
+            else "yellow" if classifier_accuracy >= 0.7
+            else "red"
+        )
+        console.print(
+            f"\n[cyan]Doc-type classification:[/cyan] "
+            f"[{color}]{classifier_accuracy * 100:.1f}%[/{color}]"
+        )
+
+    # --- per-document summary (if verbose)
     if verbose:
-        console.print("\n[cyan]Per-invoice results:[/cyan]")
+        console.print("\n[cyan]Per-document results:[/cyan]")
         vt = Table()
-        vt.add_column("Invoice")
+        vt.add_column("Document")
+        vt.add_column("Type", style="dim")
         vt.add_column("Overall", justify="right")
         vt.add_column("Duration", justify="right", style="dim")
         vt.add_column("Retries", justify="right", style="dim")
         for r in results:
-            fields = compare_invoice(r["predicted"], r["expected"])
+            if r["doc_type"] == "invoice":
+                fields = compare_invoice(r["predicted"], r["expected"])
+            else:
+                fields = compare_contract(r["predicted"], r["expected"])
             acc = sum(fields.values()) / len(fields)
-            color = "green" if acc >= threshold else "yellow" if acc >= 0.7 else "red"
+            color = (
+                "green" if acc >= threshold
+                else "yellow" if acc >= 0.7
+                else "red"
+            )
             vt.add_row(
                 r["name"],
+                r["doc_type"],
                 f"[{color}]{acc * 100:5.1f}%[/{color}]",
                 f"{r['duration_ms']} ms",
                 str(r["retries"]),
@@ -1534,7 +1656,7 @@ def _print_benchmark(
         avg = sum(durations) / len(durations)
         total_s = sum(durations) / 1000
         console.print(
-            f"\n[dim]Timing: avg {avg:.0f} ms/invoice · "
+            f"\n[dim]Timing: avg {avg:.0f} ms/document · "
             f"total {total_s:.1f}s[/dim]"
         )
 
