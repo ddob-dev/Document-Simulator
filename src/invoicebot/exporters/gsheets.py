@@ -1,8 +1,4 @@
-"""Google Sheets export via gspread.
-
-Writes to two worksheets (Invoices + Line Items) using the same
-row-building logic as the Excel exporter (see ``_common.py``).
-"""
+"""Google Sheets export via gspread (invoices and contracts)."""
 
 from __future__ import annotations
 
@@ -13,8 +9,12 @@ from typing import Iterable
 from loguru import logger
 
 from ._common import (
+    CONTRACT_HEADER_LABELS,
+    CONTRACT_ITEM_FIELDS,
     HEADER_LABELS,
     LINE_FIELDS,
+    build_contract_header_row,
+    build_contract_item_rows,
     build_header_row,
     build_line_rows,
     to_gsheets_value,
@@ -30,6 +30,8 @@ except ImportError:  # pragma: no cover
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
+_VALID_DOC_TYPES = ("invoice", "contract")
+
 
 class GSheetsError(Exception):
     """Raised on any Google Sheets export failure."""
@@ -37,6 +39,15 @@ class GSheetsError(Exception):
 
 @dataclass
 class GSheetsResult:
+    """Result of a gsheets export.
+
+    Field names kept for backwards compatibility:
+    - ``invoices_written``: number of header rows written
+      (invoices or contracts depending on doc_type)
+    - ``lines_written``: number of item rows written
+      (line items or contract obligations)
+    """
+
     invoices_written: int
     lines_written: int
     spreadsheet_url: str
@@ -51,18 +62,27 @@ def export_to_gsheets(
     *,
     dry_run: bool = False,
     append: bool = False,
+    doc_type: str = "invoice",
 ) -> GSheetsResult:
     """Export records to two Google Sheets worksheets.
 
     Args:
-        records: Iterable of record dicts (each with ``invoice``).
+        records: Iterable of record dicts.
         config: AppConfig (uses ``config.gsheets``).
         dry_run: Build rows and return summary; do not call Google API.
         append: If True, append rows to the bottom; else overwrite.
+        doc_type: "invoice" → tabs "Invoices" + "Line Items";
+            "contract" → tabs "Contracts" + "Contract Items".
 
     Raises:
         GSheetsError: on missing config, credentials, or API failure.
     """
+    if doc_type not in _VALID_DOC_TYPES:
+        raise GSheetsError(
+            f"Invalid doc_type for gsheets: {doc_type!r}. "
+            f"Use invoice or contract."
+        )
+
     if gspread is None or GSCredentials is None:
         raise GSheetsError(
             "gspread / google-auth not installed. "
@@ -84,28 +104,50 @@ def export_to_gsheets(
 
     # ---------------------------------------------------------- build rows
     header_rows: list[list] = []
-    line_rows: list[list] = []
+    item_rows: list[list] = []
+
     for record in records:
-        if not isinstance(record.get("invoice"), dict):
-            continue
-        header_rows.append(
-            [to_gsheets_value(v) for v in build_header_row(record)]
-        )
-        for lr in build_line_rows(record):
-            line_rows.append([to_gsheets_value(v) for v in lr])
+        if doc_type == "invoice":
+            if not isinstance(record.get("invoice"), dict):
+                continue
+            header_rows.append(
+                [to_gsheets_value(v) for v in build_header_row(record)]
+            )
+            for lr in build_line_rows(record):
+                item_rows.append([to_gsheets_value(v) for v in lr])
+        else:  # contract
+            if not isinstance(record.get("contract"), dict):
+                continue
+            header_rows.append(
+                [to_gsheets_value(v) for v in build_contract_header_row(record)]
+            )
+            for cr in build_contract_item_rows(record):
+                item_rows.append([to_gsheets_value(v) for v in cr])
 
     url = f"https://docs.google.com/spreadsheets/d/{gs_cfg.spreadsheet_id}"
 
     if dry_run:
         logger.info(
-            "GSheets dry run: {} invoices, {} lines → {}",
-            len(header_rows), len(line_rows), url,
+            "GSheets dry run ({}): {} headers, {} items → {}",
+            doc_type, len(header_rows), len(item_rows), url,
         )
         return GSheetsResult(
             invoices_written=len(header_rows),
-            lines_written=len(line_rows),
+            lines_written=len(item_rows),
             spreadsheet_url=url,
         )
+
+    # ---------------------------------------------------------- worksheet names
+    if doc_type == "invoice":
+        header_ws_name = gs_cfg.worksheet_invoices
+        item_ws_name = gs_cfg.worksheet_lines
+        header_labels = HEADER_LABELS
+        item_fields = LINE_FIELDS
+    else:
+        header_ws_name = gs_cfg.worksheet_contracts
+        item_ws_name = gs_cfg.worksheet_contract_items
+        header_labels = CONTRACT_HEADER_LABELS
+        item_fields = CONTRACT_ITEM_FIELDS
 
     # ---------------------------------------------------------- authenticate
     try:
@@ -119,16 +161,16 @@ def export_to_gsheets(
             f"Cannot connect to Google Sheets: {exc}"
         ) from exc
 
-    # ---------------------------------------------------------- worksheets
+    # ---------------------------------------------------------- write
     try:
-        invoices_ws = _get_or_create_worksheet(sh, gs_cfg.worksheet_invoices)
-        lines_ws = _get_or_create_worksheet(sh, gs_cfg.worksheet_lines)
+        header_ws = _get_or_create_worksheet(sh, header_ws_name)
+        item_ws = _get_or_create_worksheet(sh, item_ws_name)
 
-        _write_sheet(invoices_ws, HEADER_LABELS, header_rows, append)
-        _write_sheet(lines_ws, LINE_FIELDS, line_rows, append)
+        _write_sheet(header_ws, header_labels, header_rows, append)
+        _write_sheet(item_ws, item_fields, item_rows, append)
 
-        _freeze_first_row(invoices_ws)
-        _freeze_first_row(lines_ws)
+        _freeze_first_row(header_ws)
+        _freeze_first_row(item_ws)
 
     except GSheetsError:
         raise
@@ -136,12 +178,12 @@ def export_to_gsheets(
         raise GSheetsError(f"Google Sheets export failed: {exc}") from exc
 
     logger.info(
-        "GSheets exported: {} invoices, {} lines → {}",
-        len(header_rows), len(line_rows), url,
+        "GSheets exported ({}): {} headers, {} items → {}",
+        doc_type, len(header_rows), len(item_rows), url,
     )
     return GSheetsResult(
         invoices_written=len(header_rows),
-        lines_written=len(line_rows),
+        lines_written=len(item_rows),
         spreadsheet_url=url,
     )
 
