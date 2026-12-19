@@ -176,3 +176,111 @@ def to_gsheets_value(value: Any) -> Any:
     if isinstance(value, Decimal):
         return float(value)
     return value
+
+
+
+# ====================================================================
+# Contract field definitions
+# ====================================================================
+
+# Column order for the "Contracts" sheet/worksheet
+CONTRACT_HEADER_FIELDS: list[tuple[str, str]] = [
+    ("doc_id",            "doc_id"),
+    ("source_file",       "source_file"),
+    ("processed_at",      "processed_at"),
+    ("contract_number",   "contract_number"),
+    ("contract_date",     "contract_date"),
+    ("effective_date",    "effective_date"),
+    ("end_date",          "end_date"),
+    ("party_a_name",      "party_a_name"),
+    ("party_a_vat_id",    "party_a_vat_id"),
+    ("party_a_address",   "party_a_address"),
+    ("party_b_name",      "party_b_name"),
+    ("party_b_vat_id",    "party_b_vat_id"),
+    ("party_b_address",   "party_b_address"),
+    ("contract_value",    "contract_value"),
+    ("currency",          "currency"),
+    ("payment_terms",     "payment_terms"),
+    ("contract_type",     "contract_type"),
+    ("obligations_count", "obligations_count"),
+    ("termination_terms", "termination_terms"),
+    ("confidence",        "confidence"),
+    ("needs_review",      "needs_review"),
+    ("warnings",          "warnings"),
+    ("model",             "model"),
+    ("prompt_version",    "prompt_version"),
+]
+
+CONTRACT_HEADER_LABELS: list[str] = [label for _, label in CONTRACT_HEADER_FIELDS]
+
+# Column order for the "Contract Items" sheet/worksheet
+CONTRACT_ITEM_FIELDS: list[str] = [
+    "doc_id", "contract_number", "item_no", "obligation",
+]
+
+
+def build_contract_header_row(record: dict) -> list[Any]:
+    """Build one row for the Contracts sheet, in CONTRACT_HEADER_FIELDS order.
+
+    Returns Python types (date/int/float/bool/str) suitable for Excel.
+    GSheets callers should pass each value through `to_gsheets_value`.
+    """
+    contract = record.get("contract") or {}
+    validation = record.get("validation") or {}
+    llm = record.get("llm") or {}
+    doc_id = record.get("doc_id", "")
+
+    row: list[Any] = []
+    for _, field in CONTRACT_HEADER_FIELDS:
+        if field == "doc_id":
+            row.append(doc_id)
+        elif field == "source_file":
+            row.append(basename(record.get("source_path")))
+        elif field == "processed_at":
+            row.append(to_datetime(record.get("extracted_at")))
+        elif field in ("contract_date", "effective_date", "end_date"):
+            row.append(to_date(contract.get(field)))
+        elif field == "contract_value":
+            row.append(to_float(contract.get("contract_value")))
+        elif field == "payment_terms":
+            pt = contract.get("payment_terms")
+            if pt is None or pt == "":
+                row.append(None)
+            else:
+                try:
+                    row.append(int(pt))
+                except (ValueError, TypeError):
+                    row.append(None)
+        elif field == "obligations_count":
+            row.append(len(contract.get("key_obligations") or []))
+        elif field == "confidence":
+            row.append(to_float(validation.get("confidence")))
+        elif field == "needs_review":
+            row.append(bool(validation.get("needs_review", False)))
+        elif field == "warnings":
+            row.append(join_warnings(validation.get("warnings")))
+        elif field == "model":
+            row.append(llm.get("model", ""))
+        elif field == "prompt_version":
+            row.append(llm.get("prompt_version", ""))
+        else:
+            row.append(contract.get(field))
+    return row
+
+
+def build_contract_item_rows(record: dict) -> list[list[Any]]:
+    """Build 0..N rows for the Contract Items sheet – one per obligation."""
+    contract = record.get("contract") or {}
+    doc_id = record.get("doc_id", "")
+    contract_number = contract.get("contract_number", "")
+    rows: list[list[Any]] = []
+    for idx, obligation in enumerate(
+        contract.get("key_obligations") or [], start=1
+    ):
+        rows.append([
+            doc_id,
+            contract_number,
+            idx,
+            obligation if isinstance(obligation, str) else str(obligation),
+        ])
+    return rows
