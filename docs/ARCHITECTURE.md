@@ -1,4 +1,4 @@
-# Architecture – Smart Document Simulator v1.1
+# Architecture – Smart Document Simulator v1.2
 
 Technical overview. 
 
@@ -57,16 +57,21 @@ src/invoicebot/
 ├── extractors/
 │   ├── pdf_text.py         # pypdf
 │   ├── ocr.py              # Tesseract + Poppler
-│   └── llm_extractor.py    # LangChain + Ollama
+│   ├── llm_extractor.py    # LangChain + Ollama (invoice + contract)
+│   └── doc_classifier.py   # ← v1.2: invoice vs contract heuristic
 ├── validators/
-│   └── invoice_validator.py # 6 rules + confidence
+│   ├── invoice_validator.py
+│   └── contract_validator.py   # ← v1.2
 ├── exporters/
-│   ├── excel.py            # 2 sheets
-│   └── csv.py              # UTF-8 BOM, ';'
+│   ├── _common.py          # ← v1.1: shared row builders (invoice + contract)
+│   ├── excel.py
+│   ├── csv.py
+│   └── gsheets.py
 ├── simulator/
 │   ├── generator.py        # orchestrator
 │   ├── data.py             # Faker + custom lists
 │   ├── templates.py        # 3 ReportLab layouts
+│   ├── contract_templates.py   # ← v1.2: contract ReportLab template
 │   ├── scanner.py          # PDF degradation
 │   ├── validators.py       # Fictional TI VAT (mod 11) & IBAN (mod 97)
 │   ├── fonts.py            # TTF discovery
@@ -104,6 +109,38 @@ class Invoice(BaseModel):
     reference: str | None
     payment_purpose: str | None
     notes: str | None
+```
+
+### `Contract` (v1.2)
+
+```python
+class Contract(BaseModel):
+    contract_number: str | None
+    contract_date: date | None
+    effective_date: date | None
+    end_date: date | None
+    party_a_name: str                    # REQUIRED
+    party_a_vat_id: str | None
+    party_a_address: str | None
+    party_b_name: str                    # REQUIRED
+    party_b_vat_id: str | None
+    party_b_address: str | None
+    contract_value: Decimal | None
+    currency: str = "EUR"
+    payment_terms: int | None            # days
+    contract_type: str | None
+    key_obligations: list[str] = []
+    termination_terms: str | None
+```
+
+`ExtractionRecord` wraps either an `Invoice` or a `Contract` – exactly one is populated:
+
+```python
+class ExtractionRecord(BaseModel):
+    doc_type: Literal["invoice", "contract"] = "invoice"   # v1.2+ (additive)
+    invoice: Invoice | None = None
+    contract: Contract | None = None
+    # ... rest unchanged
 ```
 
 ### JSON record (on disk)
@@ -154,6 +191,20 @@ All three are **local** and checked by `invoicebot doctor`.
 | 8 | **Two sheets** in Excel | Normalized structure |
 | 9 | **`pathlib`** everywhere | Windows/Unix compatibility |
 | 10 | **Retry with temp 0.1** | Improves success rate on "stuck" LLM |
+| 11 | **IMAP via imap-tools** (not raw imaplib) | Simpler API, handles MIME/attachments |
+| 12 | **GSheets via service account** (not OAuth flow) | No browser interaction; best for CLI/headless use |
+| 13 | **Shared `_common.py`** for Excel + GSheets | Guarantees identical column structure |
+| 14 | **`TI` fictional country code** in simulator | Public-release safety; no collision with real IDs |
+| 15 | **Single `ChatOllama` per batch** (A') | Cleaner code, explicit `keep_alive`; measured < 5 % throughput gain |
+| 16 | **No parallel processing** (v1.1) | Ollama `OLLAMA_NUM_PARALLEL` benefits are hardware-dependent; deferred |
+| 17 | **Contract layout – sequential, not 2-column** | pypdf interleaves columns causing LLM ambiguity; explicit labels (`Name:`, `VAT ID:`, `Address:`) enable reliable extraction |
+| 18 | **Separate system prompts per doc_type** | v1.1 shared prompt ("invoice assistant") confused LLM on contracts |
+| 19 | **`_render_prompt` supports both placeholders** | `{invoice_text}` and `{contract_text}` – avoids literal placeholder leaks |
+| 20 | **Structured output via `format_schema` for contracts** | Ollama constrained decoding reduces fabrication |
+| 21 | **Auto-detection – invoice tie-break** | Safer default (invoices are primary use case); Slovenian contracts need explicit `--doc-type` |
+| 22 | **`aggregate_accuracy` unions field sets** | Mixed doc-type benchmark requires per-field averaging over records that contain the field |
+| 23 | **CLI overrides recorded in audit JSON** | Reproducibility – know which model/prompt/temperature produced each record |
+| 24 | **Cross-platform – `pathlib` + `platform.system()`** | Install hints vary per OS; `run.sh` mirrors `run.ps1` |
 
 ---
 
