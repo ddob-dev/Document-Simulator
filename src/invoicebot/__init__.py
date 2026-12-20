@@ -1,3 +1,3 @@
-"""SmartDoc – local AI assistant for invoice processing."""
+"""SmartDoc – local AI assistant for document processing."""
 
-__version__ = "0.1.2"
+__version__ = "1.2.0"
