@@ -1,4 +1,4 @@
-# User Guide – Smart Document Simulator v1.1
+# User Guide – Smart Document Simulator v1.2
 
 For **accountants and administrators**. No technical knowledge required.
 
@@ -101,6 +101,105 @@ shared Google Sheet.
 The `Invoices` and `Line Items` tabs use **the same column structure as
 the Excel export**, so anyone looking at the Excel file will see the
 same layout in Google Sheets.
+
+---
+
+## Contracts (v1.2)
+
+SmartDoc can process **contracts** as well as invoices – same pipeline, different fields.
+
+### What SmartDoc extracts from a contract
+
+| Field | Example |
+|---|---|
+| Contract number | `CON-2024-0001` |
+| Contract date | `2024-01-24` |
+| Effective date | `2024-02-01` |
+| End date | `2025-01-26` |
+| Party A (supplier) name, VAT ID, address | `Hyperion engineering Ltd.`, `TI13389084`, `Crown Square 8, 1100-148 Lisbon` |
+| Party B (customer) name, VAT ID, address | `Nova Sole Trader`, `TI51161559`, `Highgate Street 246, 28001 Madrid` |
+| Contract value | `50187.15` |
+| Currency | `EUR` |
+| Payment terms (days) | `90` |
+| Contract type | `maintenance` |
+| Key obligations | bullet list from the contract |
+| Termination terms | text from the contract |
+
+### Auto-detection (default)
+
+SmartDoc **automatically detects** whether a PDF is an invoice or a contract by analyzing the text. You don't need to do anything differently:
+
+```powershell
+.\run.ps1 process inbox
+```
+
+The output table shows a `Type` column with `invoice` or `contract`.
+
+### Explicit document type
+
+If auto-detection gets it wrong (e.g. a Slovenian-language contract), tell it explicitly:
+
+```powershell
+.\run.ps1 process inbox --doc-type contract
+.\run.ps1 process inbox --doc-type invoice
+```
+
+### Export contracts
+
+```powershell
+.\run.ps1 export --doc-type contract              # contracts only
+.\run.ps1 export --doc-type all                   # invoices + contracts
+.\run.ps1 export --doc-type contract --format gsheets
+```
+
+Excel file `contracts_<timestamp>.xlsx` has two sheets:
+- **Contracts**: one row per contract (24 columns)
+- **Contract Items**: one row per obligation (linked to the contract via `doc_id`)
+
+### Review workflow – same as invoices
+
+Low-confidence contracts land in `review/` with a PDF copy, just like invoices:
+
+```powershell
+.\run.ps1 review list
+.\run.ps1 review show <doc_id>       # shows Contract details
+.\run.ps1 review approve <doc_id>
+.\run.ps1 review reject <doc_id> -r "wrong amount"
+```
+
+---
+
+## CLI overrides (v1.2)
+
+You can override config settings per-invocation without editing `config.yaml`:
+
+```powershell
+# Try a different LLM model
+.\run.ps1 process inbox --model llama3.1:8b --limit 3
+
+# Try a different temperature
+.\run.ps1 process inbox --temperature 0.3
+
+# Try a different prompt version (must exist: config/prompts/invoice_v2.0.txt)
+.\run.ps1 process inbox --prompt-version v2.0
+
+# OCR in a different language (e.g. for German invoices)
+.\run.ps1 process inbox --lang deu+eng
+```
+
+Every override is **recorded in the JSON audit** (see `processed/<doc_id>.json` → `llm.model`, `llm.temperature`, `llm.prompt_version`, `ocr_lang`).
+
+**Use case:** compare two models on the same batch of invoices. Example:
+
+```powershell
+.\run.ps1 process inbox_1 --model qwen2.5:7b --limit 5
+.\run.ps1 export --name qwen_7b --out output\compare
+
+.\run.ps1 process inbox_2 --model llama3.1:8b --limit 5
+.\run.ps1 export --name llama_8b --out output\compare
+```
+
+Then compare the two Excel files side by side.
 
 ---
 
