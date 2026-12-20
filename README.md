@@ -1,4 +1,4 @@
-# SmartDocSimulator (invoicebot)
+# Smart Document Simulator (invoicebot)
 
 > **Local AI assistant for automated PDF invoice processing** – reads digital and scanned PDFs, extracts key data with a local LLM (Qwen 2.5), validates it, and exports to Excel/CSV.
 
@@ -10,17 +10,20 @@
 
 ---
 
-## > Features (v1.1)
+## > Features (v1.2)
 
-- **PDF reading** – digital (pypdf) and scanned (Tesseract OCR, `slv+eng`)
-- **LLM extraction** – Qwen 2.5 7B via Ollama, structured JSON with Pydantic schema
-- **Validation** – 6 business rules, confidence score, automatic review routing
-- **Review workflow** – low-confidence documents go to `review/`, manual approve/reject
-- **Export** – Excel (2 sheets: `Invoices` + `Line Items`), CSV (UTF-8 BOM, `;` delimiter) **or Google Sheets** (live)
-- **IMAP fetch** – download PDF attachments from a Gmail/IMAP inbox into `inbox/` (idempotent, filterable)
-- **Benchmark** – measure field-by-field accuracy on generated invoices
-- **Simulator** – generate synthetic invoices with fictional `TI` (test-id) tax IDs and IBANs, plus ground-truth JSON
-- **Privacy** – everything local by default, no external calls; IMAP/GSheets are explicit opt-ins
+-  **PDF reading** – digital (pypdf) and scanned (Tesseract OCR, `slv+eng`)
+-  **Two document types** – invoices **and** contracts (auto-detected or explicit)
+-  **LLM extraction** – Qwen 2.5 7B via Ollama, structured JSON with Pydantic schema
+-  **Validation** – business rules for both invoices and contracts, confidence score, automatic review routing
+-  **Review workflow** – low-confidence documents go to `review/`, manual approve/reject
+-  **Export** – Excel (2 sheets: `Invoices`/`Contracts` + `Line Items`/`Contract Items`), CSV, **or Google Sheets** (live)
+-  **IMAP fetch** – download PDF attachments from a Gmail/IMAP inbox into `inbox/` (idempotent, filterable)
+-  **Benchmark** – measure field-by-field accuracy (invoice, contract, or mixed)
+-  **Simulator** – generate synthetic invoices AND contracts with fictional `TI` country code, plus ground-truth JSON
+-  **Cross-platform** – Windows, Linux, macOS (with `run.ps1` / `run.sh`)
+-  **CLI overrides** – `--model`, `--temperature`, `--prompt-version`, `--lang`
+-  **Privacy** – everything local by default, no external calls; IMAP/GSheets are explicit opt-ins
 
 > **Note:** Synthetic invoices use a **fictional** country code `TI` for
 > tax IDs and IBANs, so generated demo data cannot be mistaken for real
@@ -97,16 +100,22 @@ Files appear in `output/invoices_<timestamp>.xlsx` and `.csv`.
 ### Simulator
 
 ```powershell
-invoicebot simulate --count 50 --seed 42
-invoicebot simulate --count 20 --seed 7 --with-scans      # + OCR test
-invoicebot simulate --count 10 --template B               # single layout
+invoicebot simulate --count 50 --seed 42                       # invoices (default)
+invoicebot simulate --count 20 --seed 7 --with-scans           # + OCR test
+invoicebot simulate --count 10 --template B                    # single layout
+invoicebot simulate --count 10 --doc-type contract             # contracts only
+invoicebot simulate --count 20 --doc-type mixed --seed 42     # invoices + contracts alternating
 ```
 
 ### Processing
 
 ```powershell
-# Basic – all PDFs in folder
+# Basic – all PDFs in folder (auto-detect document type)
 invoicebot process inbox
+
+# Explicit document type (skip auto-detection)
+invoicebot process inbox --doc-type invoice
+invoicebot process inbox --doc-type contract
 
 # Only first 5 (fast testing)
 invoicebot process inbox --limit 5
@@ -122,6 +131,11 @@ invoicebot process inbox --force
 
 # Only show what would be processed
 invoicebot process inbox --dry-run
+
+# CLI overrides (v1.2)
+invoicebot process inbox --model llama3.1:8b --limit 2
+invoicebot process inbox --temperature 0.3
+invoicebot process inbox --prompt-version v2.0
 ```
 
 ### Fetch from IMAP (v1.1)
@@ -168,9 +182,13 @@ invoicebot review reject <doc_id> -r "bad OCR"
 ### Export
 
 ```powershell
-invoicebot export                                  # Excel + CSV
+invoicebot export                                  # Excel + CSV (invoices only)
 invoicebot export --format excel                   # Excel only
 invoicebot export --format csv                     # CSV only
+invoicebot export --format gsheets                 # Google Sheets
+invoicebot export --format all                     # Excel + CSV + GSheets
+invoicebot export --doc-type contract              # contracts only
+invoicebot export --doc-type all                   # invoices + contracts (separate files)
 invoicebot export --include-review                 # + review/ documents
 invoicebot export --name my_export --out C:\temp   # custom name/path
 ```
@@ -405,16 +423,26 @@ For 50 PDFs: **~10–20 min** (CPU) or **~1–2 min** (GPU).
 - Excel + CSV export
 - Benchmark
 
-### v1.1 (current) – "Automated & Connected"
+### v1.1 – "Automated & Connected"
 - IMAP email import (`invoicebot fetch`) – Gmail ready
 - Google Sheets export (`invoicebot export --format gsheets`)
 - Fictional `TI` country code for simulator data (public-release safety)
 - LLM instance reuse + warm-up (code quality)
 - Full English translation
 
-### v1.2 (planned)
-- Contracts support (new document type)
-- Linux/macOS support
+### v1.2 (current) – "Beyond Invoices"
+- **Contracts support** – new document type, prompts, validator, exporters
+- **Auto-detection** – classifier distinguishes invoice vs contract
+- **Cross-platform** – Linux/macOS support (`run.sh`, platform-aware hints)
+- **CLI overrides** – `--model`, `--temperature`, `--prompt-version`, `--lang`
+- Contract benchmark: **100 %** on critical fields
+- Invoice benchmark: **94.4 %**
+- Mixed benchmark: **~98 %**
+
+### v1.3 (planned)
+- Quotes and receipts (additional document types)
+- Contract-specific fields (e.g. SLA, penalties)
+- Additional language packs for OCR (German, Italian)
 
 ### v2.0 (planned)
 - Web UI (FastAPI + React)
