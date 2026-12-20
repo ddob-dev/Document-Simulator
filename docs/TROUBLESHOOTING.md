@@ -344,9 +344,163 @@ invoicebot export --format gsheets --gsheets-append
 
 ---
 
-## 7. Benchmark
+## 7. Contracts (v1.2)
 
-### 7.1 `pytest -m slow` reports `Ollama not available`
+### 7.1 Contract extraction returns fabricated data
+
+**Symptoms:**
+- `party_a_name` = "Tech Solutions Inc." instead of real company name from PDF
+- `contract_number` = "CT123456" instead of actual number
+- Multiple contracts get the same fabricated values
+
+**Cause:** LLM has no PDF text to work with (placeholder not substituted, or prompt too complex).
+
+**Fix:**
+1. Check that `_render_prompt()` in `llm_extractor.py` replaces **both** placeholders:
+   ```python
+   def _render_prompt(template: str, text: str) -> str:
+       result = template.replace("{invoice_text}", text)
+       result = result.replace("{contract_text}", text)
+       return result
+   ```
+2. Check that `extract_contract` uses `_SYSTEM_PROMPT_CONTRACT` (not `_SYSTEM_PROMPT_INVOICE`).
+3. Run `python diag.py` (if present) to inspect the raw LLM response vs ground truth.
+
+### 7.2 Auto-detection classifies contract as invoice
+
+**Cause:** Classifier uses English keyword signals. Slovenian-language contracts may not have enough English signals → tie-break → invoice (default).
+
+**Fix:** Use explicit `--doc-type contract`:
+
+```powershell
+invoicebot process inbox --doc-type contract
+```
+
+**Or:** Add more English-signal keywords to your contract PDFs (section headers like "Contract", "Parties", "Termination").
+
+### 7.3 Mixed benchmark reports low overall accuracy
+
+**Symptoms:**
+- Invoice benchmark: 94 %
+- Contract benchmark: 100 %
+- Mixed benchmark: **~52 %**
+
+**Cause (fixed in v1.2):** `aggregate_accuracy()` was using only `per_record[0].keys()` and averaging missing fields as 0.0. With mixed records, contract fields were penalized by invoice records (and vice versa).
+
+**Check:** Verify `aggregate_accuracy` in `utils/comparison.py` unions all field sets:
+
+```python
+all_fields: set[str] = set()
+for r in per_record:
+    all_fields.update(r.keys())
+
+result = {}
+for field in all_fields:
+    values = [r[field] for r in per_record if field in r]
+    if values:
+        result[field] = sum(values) / len(values)
+```
+
+**After fix:** mixed benchmark should be ~98 %.
+
+### 7.4 `--prompt-version v2.0` fails with "not found"
+
+**Cause:** File `config/prompts/{doc_type}_v2.0.txt` does not exist.
+
+**Check:**
+
+```powershell
+invoicebot process inbox --prompt-version v2.0
+```
+
+Output shows a list of available prompts. Copy one to your new name:
+
+```powershell
+Copy-Item config\prompts\invoice_v1.0.txt config\prompts\invoice_v2.0.txt
+# edit invoice_v2.0.txt
+invoicebot process inbox --prompt-version v2.0
+```
+
+### 7.5 `--model llama3.1:8b` fails with "model not found"
+
+**Cause:** Model not pulled in Ollama.
+
+**Fix:**
+
+```powershell
+ollama pull llama3.1:8b
+invoicebot process inbox --model llama3.1:8b
+```
+
+---
+
+## 8. Cross-platform (Linux / macOS)
+
+### 8.1 `./run.sh: Permission denied`
+
+**Cause:** Script not marked executable.
+
+**Fix:**
+
+```bash
+chmod +x run.sh
+```
+
+### 8.2 `invoicebot: command not found`
+
+**Cause:** venv not activated, or package not installed.
+
+**Fix:**
+
+```bash
+source .venv/bin/activate
+pip install -e ".[dev]"
+```
+
+### 8.3 `doctor` shows "Tesseract not installed" on Linux
+
+**Fix (Ubuntu/Debian):**
+
+```bash
+sudo apt update
+sudo apt install tesseract-ocr tesseract-ocr-slv poppler-utils
+```
+
+**Fix (macOS):**
+
+```bash
+brew install tesseract tesseract-lang poppler
+```
+
+### 8.4 `doctor` shows "Ollama unreachable" on Linux
+
+**Fix:**
+
+```bash
+curl -fsSL https://ollama.com/install.sh | sh
+ollama serve
+```
+
+### 8.5 Different path separators between Windows and Linux
+
+**Cause:** Windows uses `\`, Linux/macOS use `/`.
+
+**Fix:** SmartDoc uses `pathlib` everywhere – paths in config work on all platforms. If you have a manual path in `.env` with backslashes, change to forward slashes:
+
+```dotenv
+# Windows
+SMARTDOC_OCR__TESSERACT_CMD=C:/Program Files/Tesseract-OCR/tesseract.exe
+# Linux
+SMARTDOC_OCR__TESSERACT_CMD=/usr/bin/tesseract
+# macOS (Apple Silicon)
+SMARTDOC_OCR__TESSERACT_CMD=/opt/homebrew/bin/tesseract
+```
+
+---
+
+## 9. Benchmark
+
+### 9.1 `pytest -m slow` reports `Ollama not available`
 
 This is **expected** if Ollama isn't running or the model isn't loaded. Tests are skipped (skipif).
 
@@ -357,7 +511,7 @@ ollama pull qwen2.5:7b
 pytest -m slow
 ```
 
-### 7.2 Benchmark drops below 90%
+### 9.2 Benchmark drops below 90%
 
 **Possible causes:**
 - Smaller model (e.g. 3B) → use 7B
@@ -369,7 +523,7 @@ pytest -m slow
 
 ---
 
-## 8. What if nothing helps
+## 10. What if nothing helps
 
 1. **Clean everything and start over:**
    ```powershell
