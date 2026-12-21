@@ -76,3 +76,87 @@ def test_extraction_record_confidence_out_of_range():
     }
     with pytest.raises(ValidationError):
         ExtractionRecord(**payload)
+
+
+
+# ====================================================================
+# v1.3 – ExtractionRecord extension (multi-type support)
+# ====================================================================
+
+
+def test_extraction_record_v1_1_record_still_loads():
+    """Old v1.1 record without doc_type defaults to 'invoice'."""
+    payload = {
+        "doc_id": "abc123",
+        "source_path": "inbox/x.pdf",
+        "processed_at": datetime(2025, 3, 15, 10, 0),
+        "text_method": "digital",
+        "text_length": 500,
+        "model": "qwen2.5:7b",
+        "prompt_version": "v1.0",
+        "invoice": _invoice_dict(),
+        "confidence": 0.92,
+        "warnings": [],
+        "needs_review": False,
+    }
+    rec = ExtractionRecord(**payload)
+    assert rec.doc_type == "invoice"  # default
+    assert rec.invoice is not None
+    assert rec.contract is None
+    assert rec.quote is None
+    assert rec.receipt is None
+    assert rec.credit_note is None
+
+
+def test_extraction_record_new_fields_optional():
+    """v1.3 fields (quote/receipt/credit_note) all default to None."""
+    payload = {
+        "doc_id": "abc123",
+        "source_path": "inbox/x.pdf",
+        "processed_at": datetime(2025, 3, 15, 10, 0),
+        "text_method": "digital",
+        "text_length": 500,
+        "model": "qwen2.5:7b",
+        "prompt_version": "v1.0",
+        "invoice": _invoice_dict(),
+        "confidence": 0.92,
+    }
+    rec = ExtractionRecord(**payload)
+    assert rec.quote is None
+    assert rec.receipt is None
+    assert rec.credit_note is None
+
+
+def test_extraction_record_accepts_new_doc_types():
+    """doc_type Literal accepts all 5 types."""
+    for dt in ("invoice", "contract", "quote", "receipt", "credit_note"):
+        payload = {
+            "doc_id": "abc123",
+            "source_path": "inbox/x.pdf",
+            "processed_at": datetime(2025, 3, 15, 10, 0),
+            "doc_type": dt,
+            "text_method": "digital",
+            "text_length": 500,
+            "model": "qwen2.5:7b",
+            "prompt_version": "v1.0",
+            "confidence": 0.92,
+        }
+        rec = ExtractionRecord(**payload)
+        assert rec.doc_type == dt
+
+
+def test_extraction_record_rejects_unknown_doc_type():
+    """doc_type Literal rejects unknown types."""
+    payload = {
+        "doc_id": "abc123",
+        "source_path": "inbox/x.pdf",
+        "processed_at": datetime(2025, 3, 15, 10, 0),
+        "doc_type": "purchase_order",  # not in Literal
+        "text_method": "digital",
+        "text_length": 500,
+        "model": "qwen2.5:7b",
+        "prompt_version": "v1.0",
+        "confidence": 0.92,
+    }
+    with pytest.raises(ValidationError):
+        ExtractionRecord(**payload)
