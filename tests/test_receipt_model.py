@@ -89,12 +89,13 @@ def test_full_receipt_parses():
     assert r.reference == "RAC-2024-0042"
 
 
-def test_empty_receipt_number_rejected():
-    """Empty string for receipt_number is accepted by pydantic but
-    semantically wrong – validator will flag it. Model accepts it."""
-    r = Receipt(**_base_kwargs(), receipt_number="")
+def test_empty_receipt_number_accepted_by_model():
+    """Empty string for receipt_number is accepted by pydantic model
+    (no min_length constraint). Validator will flag it as critical_missing."""
+    kw = _base_kwargs()
+    kw["receipt_number"] = ""
+    r = Receipt(**kw)
     assert r.receipt_number == ""
-    # (validator will catch this as critical_missing)
 
 
 def test_extra_fields_ignored():
