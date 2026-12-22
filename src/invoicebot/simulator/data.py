@@ -164,3 +164,87 @@ def random_contract_extras(rng: random.Random) -> dict:
 CONTRACT_TYPES = _CONTRACT_TYPES
 OBLIGATIONS_POOL = _OBLIGATIONS_POOL
 TERMINATION_POOL = _TERMINATION_POOL
+
+
+
+# ---------------------------------------------------------------- quote pools
+
+
+_QUOTE_TERMS_POOL = [
+    "Payment within 30 days of invoice",
+    "Valid for 30 days",
+    "Prices valid for 60 days",
+    "50% advance payment, 50% on delivery",
+    "Net 30, subject to approval",
+    "This offer is valid until the date shown above",
+]
+
+
+def random_quote_terms(rng: random.Random) -> str:
+    """Generate a random quote terms string."""
+    return rng.choice(_QUOTE_TERMS_POOL)
+
+
+QUOTE_TERMS_POOL = _QUOTE_TERMS_POOL
+
+
+# ---------------------------------------------------------------- receipt pools
+
+
+_PAYMENT_METHODS_POOL = [
+    "cash",
+    "card",
+    "bank_transfer",
+    "cheque",
+    "other",
+]
+
+
+def random_payment_method(rng: random.Random) -> str:
+    """Generate a random payment method."""
+    return rng.choice(_PAYMENT_METHODS_POOL)
+
+
+PAYMENT_METHODS_POOL = _PAYMENT_METHODS_POOL
+
+
+# ---------------------------------------------------------------- credit note pools
+
+
+_CREDIT_REASONS_POOL = [
+    "return",
+    "discount",
+    "correction",
+    "other",
+]
+
+
+def random_credit_reason(rng: random.Random) -> str:
+    """Generate a random credit note reason."""
+    return rng.choice(_CREDIT_REASONS_POOL)
+
+
+CREDIT_REASONS_POOL = _CREDIT_REASONS_POOL
+
+
+# ---------------------------------------------------------------- person names (for receipt payer)
+
+
+_FIRST_NAMES = [
+    "John", "Jane", "Mark", "Anna", "Peter", "Maria",
+    "Thomas", "Sarah", "Michael", "Laura", "David", "Elena",
+]
+
+_LAST_NAMES = [
+    "Smith", "Johnson", "Brown", "Davis", "Miller", "Wilson",
+    "Moore", "Taylor", "Anderson", "Thomas", "Jackson", "White",
+]
+
+
+def random_person_name(rng: random.Random) -> str:
+    """Generate a random person name (for receipt payer)."""
+    return f"{rng.choice(_FIRST_NAMES)} {rng.choice(_LAST_NAMES)}"
+
+
+FIRST_NAMES = _FIRST_NAMES
+LAST_NAMES = _LAST_NAMES
