@@ -11,7 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from invoicebot.cli import app
-from invoicebot.extractors import ContractResult, LLMResult, OCRResult
+from invoicebot.extractors import DocumentResult, OCRResult
 from invoicebot.models import Contract, Invoice
 from invoicebot.simulator import generate
 
@@ -27,9 +27,10 @@ def _make_invoice_result(
     model: str = "fake-model",
     prompt_version: str = "invoice_v1.0",
     temperature: float = 0.0,
-) -> LLMResult:
-    return LLMResult(
-        invoice=Invoice(**gt),
+) -> DocumentResult:
+    return DocumentResult(
+        document=Invoice(**gt),
+        doc_type="invoice",
         raw_response=json.dumps(gt),
         model=model,
         prompt_version=prompt_version,
@@ -73,7 +74,7 @@ def test_model_override_passed_to_extract(tmp_path: Path, monkeypatch):
 
     p1, p2, p3 = _common_llm_patches()
     with p1, p2, p3, patch(
-        "invoicebot.cli.extract_invoice",
+        "invoicebot.cli.extract_document",
         return_value=_make_invoice_result(gt, model="llama3.1:8b"),
     ) as mock_extract:
         result = runner.invoke(
@@ -93,7 +94,7 @@ def test_model_override_recorded_in_json(tmp_path: Path, monkeypatch):
 
     p1, p2, p3 = _common_llm_patches()
     with p1, p2, p3, patch(
-        "invoicebot.cli.extract_invoice",
+        "invoicebot.cli.extract_document",
         return_value=_make_invoice_result(gt, model="llama3.1:8b"),
     ):
         runner.invoke(
@@ -117,7 +118,7 @@ def test_temperature_override_passed_to_extract(tmp_path: Path, monkeypatch):
 
     p1, p2, p3 = _common_llm_patches()
     with p1, p2, p3, patch(
-        "invoicebot.cli.extract_invoice",
+        "invoicebot.cli.extract_document",
         return_value=_make_invoice_result(gt, temperature=0.5),
     ) as mock_extract:
         result = runner.invoke(
@@ -136,7 +137,7 @@ def test_temperature_override_recorded_in_json(tmp_path: Path, monkeypatch):
 
     p1, p2, p3 = _common_llm_patches()
     with p1, p2, p3, patch(
-        "invoicebot.cli.extract_invoice",
+        "invoicebot.cli.extract_document",
         return_value=_make_invoice_result(gt, temperature=0.5),
     ):
         runner.invoke(
@@ -166,7 +167,7 @@ def test_prompt_version_override(tmp_path: Path, monkeypatch):
 
     p1, p2, p3 = _common_llm_patches()
     with p1, p2, p3, patch(
-        "invoicebot.cli.extract_invoice",
+        "invoicebot.cli.extract_document",
         return_value=_make_invoice_result(gt, prompt_version="invoice_v2.0"),
     ) as mock_extract:
         result = runner.invoke(
@@ -224,7 +225,7 @@ def test_prompt_version_auto_proceeds_if_one_exists(tmp_path: Path, monkeypatch)
 
     p1, p2, p3 = _common_llm_patches()
     with p1, p2, p3, patch(
-        "invoicebot.cli.extract_invoice",
+        "invoicebot.cli.extract_document",
         return_value=_make_invoice_result(gt, prompt_version="invoice_v2.0"),
     ) as mock_extract:
         result = runner.invoke(
@@ -272,7 +273,7 @@ def test_lang_override_passed_to_ocr(tmp_path: Path, monkeypatch):
     with p1, p2, p3, \
          patch("invoicebot.cli.extract_text_ocr", return_value=fake_ocr) as mock_ocr, \
          patch(
-             "invoicebot.cli.extract_invoice",
+             "invoicebot.cli.extract_document",
              return_value=_make_invoice_result(gt),
          ):
         result = runner.invoke(
@@ -316,7 +317,7 @@ def test_lang_override_beats_ocr_lang(tmp_path: Path, monkeypatch):
     with p1, p2, p3, \
          patch("invoicebot.cli.extract_text_ocr", return_value=fake_ocr) as mock_ocr, \
          patch(
-             "invoicebot.cli.extract_invoice",
+             "invoicebot.cli.extract_document",
              return_value=_make_invoice_result(gt),
          ):
         result = runner.invoke(
@@ -345,7 +346,7 @@ def test_all_overrides_together(tmp_path: Path, monkeypatch):
 
     p1, p2, p3 = _common_llm_patches()
     with p1, p2, p3, patch(
-        "invoicebot.cli.extract_invoice",
+        "invoicebot.cli.extract_document",
         return_value=_make_invoice_result(
             gt,
             model="llama3.1:8b",
