@@ -61,6 +61,21 @@ _SYSTEM_PROMPT_CONTRACT = (
     "Always return ONLY a valid JSON object, without extra text."
 )
 
+_SYSTEM_PROMPT_QUOTE = (
+    "You are a precise quote data extraction assistant. "
+    "Always return ONLY a valid JSON object, without extra text."
+)
+
+_SYSTEM_PROMPT_RECEIPT = (
+    "You are a precise receipt data extraction assistant. "
+    "Always return ONLY a valid JSON object, without extra text."
+)
+
+_SYSTEM_PROMPT_CREDIT_NOTE = (
+    "You are a precise credit note data extraction assistant. "
+    "Always return ONLY a valid JSON object, without extra text."
+)
+
 # Backwards compat – default used by legacy callers
 _SYSTEM_PROMPT = _SYSTEM_PROMPT_INVOICE
 
@@ -104,16 +119,33 @@ def _call_llm(llm, system_prompt: str, user_prompt: str) -> str:
     response = llm.invoke(messages)
     return getattr(response, "content", None) or str(response)
 
-
+# placeholder set from v1.3.3
 def _render_prompt(template: str, text: str) -> str:
-    """Substitute the text placeholder.
+    """Substitute the text placeholder for any doc_type.
 
-    Supports both ``{invoice_text}`` and ``{contract_text}`` placeholders
-    so a single function works for any doc_type.
+    Supports all per-type placeholders plus a generic ``{text}``:
+
+        {invoice_text}      – invoice prompt
+        {contract_text}     – contract prompt
+        {quote_text}        – quote prompt
+        {receipt_text}      – receipt prompt
+        {credit_note_text}  – credit note prompt
+        {text}              – generic (fallback for custom prompts)
+
+    If the template contains none of these placeholders, it is returned
+    unchanged (a warning is logged by the caller if this happens on a
+    built-in prompt).
     """
-    result = template.replace("{invoice_text}", text)
-    result = result.replace("{contract_text}", text)
-    return result
+    for placeholder in (
+        "{invoice_text}",
+        "{contract_text}",
+        "{quote_text}",
+        "{receipt_text}",
+        "{credit_note_text}",
+        "{text}",
+    ):
+        template = template.replace(placeholder, text)
+    return template
 
 
 # ---------------------------------------------------------------- LLM factory
