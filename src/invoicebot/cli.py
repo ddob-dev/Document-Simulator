@@ -34,6 +34,7 @@ from invoicebot.extractors import (
     classify_document,
     create_llm,
     extract_contract,
+    extract_document,
     extract_invoice,
     extract_text_ocr,
     extract_text_pdf,
@@ -58,7 +59,51 @@ from invoicebot.utils import (
     ensure_dir,
     overall_accuracy,
 )
-from invoicebot.validators import validate_contract, validate_invoice
+from invoicebot.validators import (
+    validate_contract,
+    validate_credit_note,
+    validate_invoice,
+    validate_quote,
+    validate_receipt,
+)
+# ---------------------------------------------------------------- doc type maps (v1.3)
+
+_VALIDATE_BY_TYPE = {
+    "invoice": validate_invoice,
+    "contract": validate_contract,
+    "quote": validate_quote,
+    "receipt": validate_receipt,
+    "credit_note": validate_credit_note,
+}
+
+_NUMBER_FIELD_BY_TYPE = {
+    "invoice": "invoice_number",
+    "contract": "contract_number",
+    "quote": "quote_number",
+    "receipt": "receipt_number",
+    "credit_note": "credit_number",
+}
+
+# (number_field, amount_field) – used in summary tables and review list
+_NUMBER_AMOUNT_FIELDS_BY_TYPE = {
+    "invoice": ("invoice_number", "amount_gross"),
+    "contract": ("contract_number", "contract_value"),
+    "quote": ("quote_number", "amount_gross"),
+    "receipt": ("receipt_number", "amount"),
+    "credit_note": ("credit_number", "amount_gross"),
+}
+
+# (label, color) – used in process summary breakdown
+_DOC_TYPE_LABELS = {
+    "invoice": ("Invoices", "blue"),
+    "contract": ("Contracts", "magenta"),
+    "quote": ("Quotes", "cyan"),
+    "receipt": ("Receipts", "yellow"),
+    "credit_note": ("Credit Notes", "green"),
+}
+
+_ALL_DOC_TYPES = ("invoice", "contract", "quote", "receipt", "credit_note")
+
 
 app = typer.Typer(
     name="invoicebot",
@@ -200,7 +245,6 @@ def simulate(
 
 # ---------------------------------------------------------------------- process
 
-
 @app.command()
 def process(
     path: Path = typer.Argument(Path("inbox"), help="Folder with PDF invoices."),
@@ -220,7 +264,7 @@ def process(
     ),
     doc_type: str = typer.Option(
         "auto", "--doc-type",
-        help="auto | invoice | contract (default: auto).",
+        help="auto | invoice | contract | quote | receipt | credit_note (default: auto).",
     ),
     prompt_version: str | None = typer.Option(
         None, "--prompt-version",
@@ -239,15 +283,9 @@ def process(
         help="LLM temperature (0.0–1.0). Overrides config.",
     ),
 ) -> None:
-    """Process PDFs: text → OCR → LLM → validate → processed/ or review/ (M7)."""
+    """Process PDFs: text → OCR → LLM → validate → processed/ or review/."""
     _bootstrap()
     cfg = get_config()
-
-    if doc_type not in ("auto", "invoice", "contract"):
-        console.print(
-            "[red]✗ --doc-type must be auto, invoice, or contract[/red]"
-        )
-        raise typer.Exit(code=2)
 
     threshold = min_chars if min_chars is not None else cfg.pdf.min_text_chars_for_digital
     dpi = ocr_dpi if ocr_dpi is not None else cfg.ocr.dpi
@@ -256,6 +294,12 @@ def process(
         review_threshold if review_threshold is not None
         else cfg.validation.confidence_threshold_review
     )
+
+    if doc_type not in ("auto",) + _ALL_DOC_TYPES:
+        console.print(
+            f"[red]✗ --doc-type must be auto, {', '.join(_ALL_DOC_TYPES)}[/red]"
+        )
+        raise typer.Exit(code=2)
 
     # ---- Resolve CLI overrides (M1.2-C) ----
     effective_lang = (
@@ -267,7 +311,6 @@ def process(
         temperature if temperature is not None else cfg.ollama.temperature
     )
 
-    # Log overrides (audit trail in logs)
     if model is not None and model != cfg.ollama.model:
         logger.info("Model override: {} (was {})", model, cfg.ollama.model)
     if temperature is not None and temperature != cfg.ollama.temperature:
@@ -282,16 +325,12 @@ def process(
 
     # ---- Validate --prompt-version upfront (fail fast) ----
     if prompt_version is not None:
-        checks: list[tuple[str, Path]] = []
-        if doc_type in ("auto", "invoice"):
-            checks.append(
-                ("invoice", Path(f"config/prompts/invoice_{prompt_version}.txt"))
-            )
-        if doc_type in ("auto", "contract"):
-            checks.append(
-                ("contract", Path(f"config/prompts/contract_{prompt_version}.txt"))
-            )
-        missing = [(dt, p) for dt, p in checks if not p.exists()]
+        target_types = _ALL_DOC_TYPES if doc_type == "auto" else (doc_type,)
+        checks = [
+            (t, Path(f"config/prompts/{t}_{prompt_version}.txt"))
+            for t in target_types
+        ]
+        missing = [(t, p) for t, p in checks if not p.exists()]
 
         def _list_available_prompts() -> None:
             console.print("\n[dim]Available prompts in config/prompts/:[/dim]")
@@ -342,8 +381,6 @@ def process(
                 f"  Run: [cyan]ollama pull {effective_model}[/cyan]"
             )
 
-        # v1.1 / A': single LLM instance with extended keep_alive,
-        # pre-warmed so the first document isn't penalised.
         shared_llm = create_llm(
             base_url=cfg.ollama.base_url,
             model=effective_model,
@@ -412,11 +449,13 @@ def process(
 
             if (p_path.exists() or r_path.exists()) and not force:
                 stats["skipped"] += 1
-                rows.append({"name": pdf.name, "method": "skipped",
-                             "llm": "–", "validation": "–",
-                             "doc_type": "–" if doc_type == "auto" else doc_type,
-                             "number": "–", "amount": "–",
-                             "confidence": None})
+                rows.append({
+                    "name": pdf.name, "method": "skipped",
+                    "llm": "–", "validation": "–",
+                    "doc_type": "–" if doc_type == "auto" else doc_type,
+                    "number": "–", "amount": "–",
+                    "confidence": None,
+                })
                 continue
 
             # ---------- Step 1: text extraction
@@ -426,11 +465,13 @@ def process(
                 logger.error("PDF extraction failed for {}: {}", pdf.name, exc)
                 _save_rejected(rejected_dir, doc_id, pdf, str(exc))
                 stats["errors"] += 1
-                rows.append({"name": pdf.name, "method": "error",
-                             "llm": "–", "validation": "–",
-                             "doc_type": "–" if doc_type == "auto" else doc_type,
-                             "number": "–", "amount": "–",
-                             "confidence": None})
+                rows.append({
+                    "name": pdf.name, "method": "error",
+                    "llm": "–", "validation": "–",
+                    "doc_type": "–" if doc_type == "auto" else doc_type,
+                    "number": "–", "amount": "–",
+                    "confidence": None,
+                })
                 continue
 
             text = text_result.text
@@ -472,16 +513,14 @@ def process(
                 effective_doc_type = detected
                 doc_type_source = "auto"
                 logger.info(
-                    "Classified {} as {} (invoice_signals={}, contract_signals={})",
-                    pdf.name, effective_doc_type,
-                    doc_type_signals["invoice_signals"],
-                    doc_type_signals["contract_signals"],
+                    "Classified {} as {} (signals: {})",
+                    pdf.name, effective_doc_type, doc_type_signals,
                 )
             else:
                 effective_doc_type = doc_type
                 doc_type_source = "explicit"
 
-            # ---------- Step 3: LLM extraction (branches on effective_doc_type)
+            # ---------- Step 3: LLM extraction (unified extract_document)
             doc_payload: dict | None = None
             llm_meta: dict | None = None
             validation_meta: dict | None = None
@@ -493,49 +532,31 @@ def process(
             if not no_llm and char_count >= cfg.ollama.min_text_chars:
                 status.update(f"[cyan]LLM {i}/{len(pdfs)}: {pdf.name}[/cyan]")
                 try:
-                    if effective_doc_type == "invoice":
-                        prompt_path = (
-                            Path(f"config/prompts/invoice_{prompt_version}.txt")
-                            if prompt_version is not None
-                            else cfg.ollama.prompt_path
+                    # Build kwargs (prompt path resolution: override if --prompt-version set)
+                    llm_kwargs: dict = {
+                        "base_url": cfg.ollama.base_url,
+                        "model": effective_model,
+                        "temperature": effective_temperature,
+                        "num_ctx": cfg.ollama.num_ctx,
+                        "timeout_s": cfg.ollama.timeout_s,
+                        "min_text_chars": cfg.ollama.min_text_chars,
+                        "llm": shared_llm,
+                    }
+                    if prompt_version is not None:
+                        llm_kwargs["prompt_path"] = Path(
+                            f"config/prompts/{effective_doc_type}_{prompt_version}.txt"
                         )
-                        llm_result = extract_invoice(
-                            text,
-                            base_url=cfg.ollama.base_url,
-                            model=effective_model,
-                            temperature=effective_temperature,
-                            num_ctx=cfg.ollama.num_ctx,
-                            timeout_s=cfg.ollama.timeout_s,
-                            prompt_path=prompt_path,
-                            fallback_prompt_path=cfg.ollama.fallback_prompt_path,
-                            min_text_chars=cfg.ollama.min_text_chars,
-                            llm=shared_llm,
+                        llm_kwargs["fallback_prompt_path"] = Path(
+                            f"config/prompts/{effective_doc_type}_simple.txt"
                         )
-                        doc_obj = llm_result.invoice
-                        validate_fn = validate_invoice
-                        log_id = getattr(doc_obj, "invoice_number", "?")
-                    else:  # contract
-                        prompt_path = (
-                            Path(f"config/prompts/contract_{prompt_version}.txt")
-                            if prompt_version is not None
-                            else Path("config/prompts/contract_v1.0.txt")
-                        )
-                        fallback_path = Path("config/prompts/contract_simple.txt")
-                        llm_result = extract_contract(
-                            text,
-                            base_url=cfg.ollama.base_url,
-                            model=effective_model,
-                            temperature=effective_temperature,
-                            num_ctx=cfg.ollama.num_ctx,
-                            timeout_s=cfg.ollama.timeout_s,
-                            prompt_path=prompt_path,
-                            fallback_prompt_path=fallback_path,
-                            min_text_chars=cfg.ollama.min_text_chars,
-                            llm=shared_llm,
-                        )
-                        doc_obj = llm_result.contract
-                        validate_fn = validate_contract
-                        log_id = getattr(doc_obj, "contract_number", "?") or "?"
+
+                    llm_result = extract_document(
+                        text, effective_doc_type, **llm_kwargs,
+                    )
+                    doc_obj = llm_result.document
+                    validate_fn = _VALIDATE_BY_TYPE[effective_doc_type]
+                    number_field = _NUMBER_FIELD_BY_TYPE[effective_doc_type]
+                    log_id = getattr(doc_obj, number_field, "?") or "?"
 
                     doc_payload = doc_obj.model_dump(mode="json")
                     llm_meta = {
@@ -550,11 +571,8 @@ def process(
                     llm_status = "ok"
                     stats["llm_ok"] += 1
 
-                    # ---------- Step 4: validation (same type of validator)
-                    val = validate_fn(
-                        doc_obj,
-                        review_threshold=review_thr,
-                    )
+                    # ---------- Step 4: validation
+                    val = validate_fn(doc_obj, review_threshold=review_thr)
                     validation_meta = {
                         "confidence": val.confidence,
                         "warnings": val.warnings,
@@ -614,11 +632,16 @@ def process(
                 "ocr_required": method == "needs_ocr",
                 "text": text,
                 **ocr_meta,
-                # Always include both keys (one null, one populated) –
-                # matches the ExtractionRecord schema (ADD v1.2 §3.7).
-                "invoice": doc_payload if effective_doc_type == "invoice" else None,
-                "contract": doc_payload if effective_doc_type == "contract" else None,
+                # Always include all 5 doc-type keys (one populated, rest null) –
+                # matches ExtractionRecord schema (v1.3).
+                "invoice": None,
+                "contract": None,
+                "quote": None,
+                "receipt": None,
+                "credit_note": None,
             }
+            if doc_payload is not None:
+                payload[effective_doc_type] = doc_payload
             if doc_type_signals is not None:
                 payload["doc_type_signals"] = doc_type_signals
             if llm_meta:
@@ -628,10 +651,8 @@ def process(
             if llm_error:
                 payload["llm_error"] = llm_error
 
-            # Remove stale file from the *other* dir (re-routing)
             other_dir = review_dir if target_dir == processed_dir else processed_dir
             _remove_stale(other_dir, doc_id)
-
             _write_payload(target_dir, doc_id, payload)
 
             if method == "digital":
@@ -641,14 +662,11 @@ def process(
             else:
                 stats["needs_ocr"] += 1
 
-            # Pick the right display fields depending on detected doc_type
+            # Summary row (number + amount per doc type)
             if doc_payload is not None:
-                if effective_doc_type == "invoice":
-                    row_number = doc_payload.get("invoice_number") or "–"
-                    row_amount = doc_payload.get("amount_gross") or "–"
-                else:
-                    row_number = doc_payload.get("contract_number") or "–"
-                    row_amount = doc_payload.get("contract_value") or "–"
+                num_field, amt_field = _NUMBER_AMOUNT_FIELDS_BY_TYPE[effective_doc_type]
+                row_number = doc_payload.get(num_field) or "–"
+                row_amount = doc_payload.get(amt_field) or "–"
             else:
                 row_number = "–"
                 row_amount = "–"
@@ -688,15 +706,18 @@ def _print_summary(rows: list[dict], stats: dict, total: int) -> None:
     t.add_column("Amount", justify="right")
     t.add_column("Conf.", justify="right")
 
+    type_colors = {
+        "invoice": "blue", "contract": "magenta",
+        "quote": "cyan", "receipt": "yellow", "credit_note": "green",
+    }
+
     for r in rows:
         ms = {"digital": "green", "ocr": "cyan", "needs_ocr": "yellow",
               "skipped": "dim", "error": "red"}.get(r["method"], "white")
         ls = {"ok": "green", "fail": "red", "no-ollama": "red",
               "too-short": "yellow", "skipped": "dim", "–": "dim"}.get(r["llm"], "white")
         vs = {"ok": "green", "review": "yellow", "–": "dim"}.get(r["validation"], "white")
-        ts = {"invoice": "blue", "contract": "magenta"}.get(
-            r.get("doc_type", ""), "dim"
-        )
+        ts = type_colors.get(r.get("doc_type", ""), "dim")
         conf = r.get("confidence")
         conf_s = f"{conf:.2f}" if conf is not None else "–"
         t.add_row(
@@ -726,12 +747,16 @@ def _print_summary(rows: list[dict], stats: dict, total: int) -> None:
     if stats.get("warmup_ms", 0) > 0:
         summary.add_row("LLM warm-up:", f"[dim]{stats['warmup_ms']} ms[/dim]")
 
-    # Doc type breakdown (only show if meaningful)
-    inv_count = sum(1 for r in rows if r.get("doc_type") == "invoice")
-    con_count = sum(1 for r in rows if r.get("doc_type") == "contract")
-    if inv_count or con_count:
-        summary.add_row("Invoices:",  f"[blue]{inv_count}[/blue]")
-        summary.add_row("Contracts:", f"[magenta]{con_count}[/magenta]")
+    # Per-doc-type breakdown (only show types with count > 0)
+    type_counts: dict[str, int] = {}
+    for r in rows:
+        dt = r.get("doc_type")
+        if dt in _DOC_TYPE_LABELS:
+            type_counts[dt] = type_counts.get(dt, 0) + 1
+    for dt in _ALL_DOC_TYPES:
+        if dt in type_counts:
+            label, color = _DOC_TYPE_LABELS[dt]
+            summary.add_row(f"{label}:", f"[{color}]{type_counts[dt]}[/{color}]")
 
     console.print()
     console.print(summary)
@@ -852,7 +877,6 @@ def fetch(
 
 # ---------------------------------------------------------------------- show
 
-@app.command()
 def _show_invoice(invoice: dict) -> None:
     t = Table(title=f"🧾 {invoice.get('invoice_number', '–')}")
     t.add_column("Field", style="cyan")
@@ -907,6 +931,82 @@ def _show_contract(contract: dict) -> None:
         console.print(ot)
 
 
+def _show_quote(quote: dict) -> None:
+    t = Table(title=f"💬 {quote.get('quote_number', '–')}")
+    t.add_column("Field", style="cyan")
+    t.add_column("Value")
+    for key in (
+        "quote_number", "quote_date", "valid_until",
+        "vendor_name", "vendor_vat_id", "vendor_address",
+        "customer_name", "customer_vat_id", "customer_address",
+        "amount_net", "amount_vat", "amount_gross",
+        "vat_rate", "currency", "terms",
+    ):
+        t.add_row(key, str(quote.get(key, "–")))
+    console.print(t)
+
+    if quote.get("lines"):
+        lt = Table(title="Quote Items")
+        lt.add_column("#", justify="right", style="dim")
+        lt.add_column("Description")
+        lt.add_column("Qty", justify="right")
+        lt.add_column("Price", justify="right")
+        lt.add_column("Total", justify="right")
+        for i, line in enumerate(quote["lines"], 1):
+            lt.add_row(
+                str(i), line.get("description", "–"),
+                str(line.get("quantity", "–")),
+                str(line.get("unit_price", "–")),
+                str(line.get("total", "–")),
+            )
+        console.print(lt)
+
+
+def _show_receipt(receipt: dict) -> None:
+    t = Table(title=f"💳 {receipt.get('receipt_number', '–')}")
+    t.add_column("Field", style="cyan")
+    t.add_column("Value")
+    for key in (
+        "receipt_number", "receipt_date",
+        "payer_name", "payee_name", "payee_vat_id",
+        "amount", "currency", "payment_method", "reference",
+    ):
+        t.add_row(key, str(receipt.get(key, "–")))
+    console.print(t)
+
+
+def _show_credit_note(cn: dict) -> None:
+    t = Table(title=f"🔄 {cn.get('credit_number', '–')}")
+    t.add_column("Field", style="cyan")
+    t.add_column("Value")
+    for key in (
+        "credit_number", "credit_date",
+        "vendor_name", "vendor_vat_id", "vendor_address",
+        "customer_name", "customer_vat_id", "customer_address",
+        "amount_net", "amount_vat", "amount_gross",
+        "vat_rate", "currency",
+        "original_invoice_number", "reason",
+    ):
+        t.add_row(key, str(cn.get(key, "–")))
+    console.print(t)
+
+    if cn.get("lines"):
+        lt = Table(title="Credit Items")
+        lt.add_column("#", justify="right", style="dim")
+        lt.add_column("Description")
+        lt.add_column("Qty", justify="right")
+        lt.add_column("Price", justify="right")
+        lt.add_column("Total", justify="right")
+        for i, line in enumerate(cn["lines"], 1):
+            lt.add_row(
+                str(i), line.get("description", "–"),
+                str(line.get("quantity", "–")),
+                str(line.get("unit_price", "–")),
+                str(line.get("total", "–")),
+            )
+        console.print(lt)
+
+
 def _show_validation(val: dict) -> None:
     vt = Table(title="Validation")
     vt.add_column("Field", style="cyan")
@@ -939,27 +1039,37 @@ def show(doc_id: str = typer.Argument(..., help="Document ID (short hash)")) -> 
     record_doc_type = data.get("doc_type", "invoice")
     console.print(f"[dim]Doc type: {record_doc_type}[/dim]")
 
-    invoice = data.get("invoice")
-    contract = data.get("contract")
+    # Dispatch based on doc_type (fallback to whichever payload is populated)
+    payload_map = {
+        "invoice": ("invoice", _show_invoice),
+        "contract": ("contract", _show_contract),
+        "quote": ("quote", _show_quote),
+        "receipt": ("receipt", _show_receipt),
+        "credit_note": ("credit_note", _show_credit_note),
+    }
 
-    if record_doc_type == "contract" or contract:
-        if not contract:
-            console.print(
-                f"[yellow]No contract extracted. Stage: {data.get('stage')}[/yellow]"
-            )
-            if data.get("llm_error"):
-                console.print(f"[dim]LLM error: {data['llm_error']}[/dim]")
-            return
-        _show_contract(contract)
-    else:
-        if not invoice:
-            console.print(
-                f"[yellow]No invoice extracted. Stage: {data.get('stage')}[/yellow]"
-            )
-            if data.get("llm_error"):
-                console.print(f"[dim]LLM error: {data['llm_error']}[/dim]")
-            return
-        _show_invoice(invoice)
+    # Try the recorded doc_type first; fall back to detecting populated payload
+    key, show_fn = payload_map.get(record_doc_type, (None, None))
+    payload = data.get(key) if key else None
+
+    if payload is None:
+        # Auto-fallback: find whichever payload is populated
+        for dt, (k, fn) in payload_map.items():
+            if isinstance(data.get(k), dict):
+                payload = data[k]
+                show_fn = fn
+                key = k
+                break
+
+    if payload is None:
+        console.print(
+            f"[yellow]No structured data extracted. Stage: {data.get('stage')}[/yellow]"
+        )
+        if data.get("llm_error"):
+            console.print(f"[dim]LLM error: {data['llm_error']}[/dim]")
+        return
+
+    show_fn(payload)
 
     val = data.get("validation")
     if val:
@@ -989,12 +1099,13 @@ def review_list() -> None:
         return
 
     t = Table(title=f"📋 {len(jsons)} document(s) awaiting review")
-    t.add_column("Doc ID", style="cyan")
-    t.add_column("Invoice#")
-    t.add_column("Vendor", overflow="fold")
-    t.add_column("Gross", justify="right")
-    t.add_column("Conf.", justify="right")
-    t.add_column("Warnings", justify="right")
+    t.add_column("Doc ID", style="cyan", no_wrap=True)
+    t.add_column("Type", style="dim", no_wrap=True)
+    t.add_column("Number", no_wrap=True)
+    t.add_column("Party", overflow="fold")
+    t.add_column("Amount", justify="right", no_wrap=True)
+    t.add_column("Conf.", justify="right", no_wrap=True)
+    t.add_column("Warnings", justify="right", no_wrap=True)
 
     for f in jsons:
         try:
@@ -1007,11 +1118,27 @@ def review_list() -> None:
         conf = val.get("confidence", 0.0)
         conf_style = "green" if conf >= 0.7 else "yellow" if conf >= 0.5 else "red"
 
-        if rec_type == "contract" or data.get("contract"):
+        # Per-type display fields
+        if rec_type == "contract" or isinstance(data.get("contract"), dict):
             c = data.get("contract", {}) or {}
             number = c.get("contract_number", "–")
             party = c.get("party_a_name", "–")
             amount = c.get("contract_value", "–")
+        elif rec_type == "quote" or isinstance(data.get("quote"), dict):
+            q = data.get("quote", {}) or {}
+            number = q.get("quote_number", "–")
+            party = q.get("vendor_name", "–")
+            amount = q.get("amount_gross", "–")
+        elif rec_type == "receipt" or isinstance(data.get("receipt"), dict):
+            r = data.get("receipt", {}) or {}
+            number = r.get("receipt_number", "–")
+            party = r.get("payee_name", "–")
+            amount = r.get("amount", "–")
+        elif rec_type == "credit_note" or isinstance(data.get("credit_note"), dict):
+            cn = data.get("credit_note", {}) or {}
+            number = cn.get("credit_number", "–")
+            party = cn.get("vendor_name", "–")
+            amount = cn.get("amount_gross", "–")
         else:
             inv = data.get("invoice", {}) or {}
             number = inv.get("invoice_number", "–")
@@ -1020,6 +1147,7 @@ def review_list() -> None:
 
         t.add_row(
             f.stem,
+            rec_type,
             number,
             party,
             str(amount),
