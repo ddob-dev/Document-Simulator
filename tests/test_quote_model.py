@@ -129,9 +129,9 @@ def test_extra_fields_ignored():
     assert not hasattr(q, "totally_unknown_field")
 
 
-def test_quote_number_string_required_not_int():
-    """Numeric quote_number would be coerced to string by pydantic – ok."""
+def test_quote_number_int_rejected():
+    """Numeric quote_number is rejected – pydantic v2 does NOT coerce int→str."""
     kw = _base_kwargs()
     kw["quote_number"] = 12345
-    q = Quote(**kw)
-    assert q.quote_number == "12345"
+    with pytest.raises(ValidationError):
+        Quote(**kw)
