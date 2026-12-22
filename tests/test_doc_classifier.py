@@ -76,7 +76,9 @@ def test_empty_text_defaults_to_invoice():
     """Tie-break: invoice (safer default)."""
     doc_type, signals = classify_document("")
     assert doc_type == "invoice"
-    assert signals == {"invoice_signals": 0, "contract_signals": 0}
+    # v1.3: all 5 signal counts must be 0
+    assert all(v == 0 for v in signals.values())
+    assert len(signals) == 5
 
 
 def test_neutral_text_defaults_to_invoice():
@@ -110,11 +112,17 @@ def test_case_insensitive():
 
 
 def test_signals_dict_structure():
-    """Signals dict has expected keys with int values."""
+    """Signals dict has expected keys with int values (v1.3: 5 types)."""
     doc_type, signals = classify_document(SAMPLE_INVOICE_TEXT)
-    assert set(signals.keys()) == {"invoice_signals", "contract_signals"}
-    assert isinstance(signals["invoice_signals"], int)
-    assert isinstance(signals["contract_signals"], int)
+    expected_keys = {
+        "invoice_signals",
+        "contract_signals",
+        "quote_signals",
+        "receipt_signals",
+        "credit_note_signals",
+    }
+    assert set(signals.keys()) == expected_keys
+    assert all(isinstance(v, int) for v in signals.values())
 
 
 # ---------------------------------------------------------------- integration with simulator
