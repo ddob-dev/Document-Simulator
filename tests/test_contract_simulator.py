@@ -31,18 +31,22 @@ def test_generate_contracts_creates_files(tmp_path: Path):
 
 
 def test_generate_mixed_mode(tmp_path: Path):
-    m = generate(count=6, out_dir=tmp_path, seed=42, doc_type="mixed")
-    assert m["count"] == 6
+    """v1.3: mixed cycles through all 5 doc types (invoice → contract → quote → receipt → credit_note)."""
+    m = generate(count=10, out_dir=tmp_path, seed=42, doc_type="mixed")
+    assert m["count"] == 10
 
-    inv_pdfs = list((tmp_path / "pdf").glob("RAC-*.pdf"))
-    con_pdfs = list((tmp_path / "pdf").glob("CON-*.pdf"))
-    assert len(inv_pdfs) == 3
-    assert len(con_pdfs) == 3
+    # 10 documents / 5 types = 2 of each
+    assert len(list((tmp_path / "pdf").glob("RAC-*.pdf"))) == 2
+    assert len(list((tmp_path / "pdf").glob("CON-*.pdf"))) == 2
+    assert len(list((tmp_path / "pdf").glob("QTE-*.pdf"))) == 2
+    assert len(list((tmp_path / "pdf").glob("RCP-*.pdf"))) == 2
+    assert len(list((tmp_path / "pdf").glob("CRN-*.pdf"))) == 2
 
     types = [e["doc_type"] for e in m["entries"]]
-    assert types == [
-        "invoice", "contract", "invoice", "contract", "invoice", "contract"
-    ]
+    expected_cycle = [
+        "invoice", "contract", "quote", "receipt", "credit_note"
+    ] * 2
+    assert types == expected_cycle
 
 
 def test_invalid_doc_type_raises(tmp_path: Path):
@@ -156,10 +160,20 @@ def test_contract_pdf_contains_all_parties(tmp_path: Path):
 
 
 def test_mixed_manifest_has_both_types(tmp_path: Path):
-    m = generate(count=4, out_dir=tmp_path, seed=42, doc_type="mixed")
+    """v1.3: mixed cycles through all 5 doc types (invoice → contract → quote → receipt → credit_note).
+
+    With count=10, each type appears exactly 2×.
+    """
+    m = generate(count=10, out_dir=tmp_path, seed=42, doc_type="mixed")
     types = [e["doc_type"] for e in m["entries"]]
     assert types.count("invoice") == 2
     assert types.count("contract") == 2
-    # Both prefix groups exist
+    assert types.count("quote") == 2
+    assert types.count("receipt") == 2
+    assert types.count("credit_note") == 2
+    # All 5 prefix groups exist
     assert len(list((tmp_path / "pdf").glob("RAC-*.pdf"))) == 2
     assert len(list((tmp_path / "pdf").glob("CON-*.pdf"))) == 2
+    assert len(list((tmp_path / "pdf").glob("QTE-*.pdf"))) == 2
+    assert len(list((tmp_path / "pdf").glob("RCP-*.pdf"))) == 2
+    assert len(list((tmp_path / "pdf").glob("CRN-*.pdf"))) == 2
