@@ -1,0 +1,32 @@
+Extract receipt data from the text below and return ONLY a valid JSON object.
+
+RULES:
+1. Return JSON with the exact keys shown in the schema. No extra fields.
+2. If a field cannot be found, use null (never invent values).
+3. Convert dates to ISO format YYYY-MM-DD (e.g. "15. 3. 2025" → "2025-03-15").
+4. Convert amounts to decimal numbers with a dot (e.g. "1.234,56" → 1234.56).
+5. payer_name = person or company who PAID.
+6. payee_name = person or company who RECEIVED the payment.
+7. payment_method: "cash" | "card" | "bank_transfer" | "cheque" | "other". Use null if unclear.
+8. reference = invoice number being paid (if any).
+9. receipt_number is REQUIRED – every receipt has a number. Extract it verbatim.
+
+SCHEMA:
+{
+  "receipt_number": "string",
+  "receipt_date": "YYYY-MM-DD",
+  "payer_name": "string",
+  "payee_name": "string",
+  "payee_vat_id": "string or null",
+  "amount": 0.00,
+  "currency": "EUR",
+  "payment_method": "string or null",
+  "reference": "string or null"
+}
+
+RECEIPT TEXT:
+---
+{receipt_text}
+---
+
+Return ONLY a JSON object, without markdown tags. JSON:

@@ -1,0 +1,20 @@
+Extract receipt data from the text below. Return ONLY valid JSON.
+
+Fields: receipt_number (required), receipt_date (YYYY-MM-DD, required),
+payer_name (required, who paid), payee_name (required, who received),
+payee_vat_id, amount (number, required), currency (default EUR),
+payment_method (cash/card/bank_transfer/cheque/other), reference (invoice
+number being paid, if any).
+
+Rules:
+- Missing → null (except required fields – must be present in text)
+- Dates: ISO YYYY-MM-DD.
+- Amounts: decimal with dot.
+- payer_name = who paid; payee_name = who received.
+
+TEXT:
+---
+{receipt_text}
+---
+
+JSON:

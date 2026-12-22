@@ -1,0 +1,22 @@
+Extract credit note data from the text below. Return ONLY valid JSON.
+
+Fields: credit_number (required), credit_date (YYYY-MM-DD, required),
+vendor_name (required), vendor_vat_id, vendor_address, customer_name (required),
+customer_vat_id, customer_address, amount_net (number), amount_vat (number),
+amount_gross (number), vat_rate (number), currency (default EUR),
+original_invoice_number, reason (return/discount/correction/other),
+lines (array of {description, quantity, unit_price, total}).
+
+Rules:
+- Missing → null (except required fields – must be present in text)
+- Dates: ISO YYYY-MM-DD.
+- Amounts: decimal with dot.
+- reason = return/discount/correction/other or null.
+- Amounts are positive numbers.
+
+TEXT:
+---
+{credit_note_text}
+---
+
+JSON:
