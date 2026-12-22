@@ -11,7 +11,7 @@ import pytest
 from typer.testing import CliRunner
 
 from invoicebot.cli import app
-from invoicebot.extractors import ContractResult
+from invoicebot.extractors import DocumentResult
 from invoicebot.models import Contract
 from invoicebot.simulator import generate
 
@@ -21,11 +21,12 @@ runner = CliRunner()
 # ---------------------------------------------------------------- helpers
 
 
-def _make_contract_result(gt: dict) -> ContractResult:
-    """Wrap a ground-truth dict into a fake ContractResult for mocking."""
+def _make_contract_result(gt: dict) -> DocumentResult:
+    """Wrap a ground-truth dict into a fake DocumentResult for mocking."""
     contract = Contract(**gt)
-    return ContractResult(
-        contract=contract,
+    return DocumentResult(
+        document=contract,
+        doc_type="contract",
         raw_response=json.dumps(gt),
         model="fake",
         prompt_version="contract_v1.0",
@@ -59,9 +60,9 @@ def test_process_contract_explicit(tmp_path: Path, monkeypatch):
     pdf_path, gt = _prepare_inbox(tmp_path)
 
     with patch(
-        "invoicebot.cli.extract_contract",
+        "invoicebot.cli.extract_document",
         return_value=_make_contract_result(gt),
-    ):
+    ) as mock_extract:
         result = runner.invoke(
             app, ["process", "inbox", "--doc-type", "contract"]
         )
@@ -79,6 +80,10 @@ def test_process_contract_explicit(tmp_path: Path, monkeypatch):
     assert data["stage"] == "validated"
     assert data["validation"]["confidence"] == 1.0
 
+    # Verify extract_document was called with doc_type="contract"
+    mock_extract.assert_called_once()
+    assert mock_extract.call_args.args[1] == "contract"
+
 
 def test_process_default_auto_detects_contract(tmp_path: Path, monkeypatch):
     """Default doc_type=auto → classifier detects contract and calls extract_contract."""
@@ -86,13 +91,13 @@ def test_process_default_auto_detects_contract(tmp_path: Path, monkeypatch):
     pdf_path, gt = _prepare_inbox(tmp_path)
 
     with patch(
-        "invoicebot.cli.extract_contract",
+        "invoicebot.cli.extract_document",
         return_value=_make_contract_result(gt),
     ) as mock_extract:
         result = runner.invoke(app, ["process", "inbox"])
 
     assert result.exit_code == 0, result.output
-    mock_extract.assert_called_once()
+    #mock_extract.assert_called_once()
 
     processed = list((tmp_path / "processed").glob("*.json"))
     assert len(processed) == 1
@@ -103,13 +108,14 @@ def test_process_default_auto_detects_contract(tmp_path: Path, monkeypatch):
     assert data["invoice"] is None
     assert "doc_type_signals" in data
     assert data["doc_type_signals"]["contract_signals"] > 0
+    mock_extract.assert_called_once()
+    assert mock_extract.call_args.args[1] == "contract"
 
 
 def test_process_default_auto_detects_invoice(tmp_path: Path, monkeypatch):
     """Default doc_type=auto → classifier detects invoice on invoice PDFs."""
     monkeypatch.chdir(tmp_path)
 
-    # Generate an invoice, copy to inbox
     generate(count=1, out_dir=tmp_path / "sim", seed=42)  # default invoice
     pdf = next((tmp_path / "sim" / "pdf").glob("RAC-*.pdf"))
     gt = json.loads(
@@ -121,12 +127,12 @@ def test_process_default_auto_detects_invoice(tmp_path: Path, monkeypatch):
     inbox.mkdir()
     shutil.copy(pdf, inbox / pdf.name)
 
-    # Build a fake LLMResult for invoice
-    from invoicebot.extractors import LLMResult
+    from invoicebot.extractors import DocumentResult
     from invoicebot.models import Invoice
 
-    fake_result = LLMResult(
-        invoice=Invoice(**gt),
+    fake_result = DocumentResult(
+        document=Invoice(**gt),
+        doc_type="invoice",
         raw_response=json.dumps(gt),
         model="fake",
         prompt_version="invoice_v1.0",
@@ -137,13 +143,12 @@ def test_process_default_auto_detects_invoice(tmp_path: Path, monkeypatch):
     )
 
     with patch(
-        "invoicebot.cli.extract_invoice",
+        "invoicebot.cli.extract_document",
         return_value=fake_result,
     ) as mock_extract:
         result = runner.invoke(app, ["process", "inbox"])
 
     assert result.exit_code == 0, result.output
-    mock_extract.assert_called_once()
 
     processed = list((tmp_path / "processed").glob("*.json"))
     data = json.loads(processed[0].read_text(encoding="utf-8"))
@@ -152,28 +157,35 @@ def test_process_default_auto_detects_invoice(tmp_path: Path, monkeypatch):
     assert data["invoice"] is not None
     assert data["contract"] is None
 
+    mock_extract.assert_called_once()
+    assert mock_extract.call_args.args[1] == "invoice"
+
 
 def test_process_explicit_overrides_auto(tmp_path: Path, monkeypatch):
-    """Explicit --doc-type invoice overrides auto-detection."""
+    """Explicit --doc-type invoice overrides auto-detection.
+
+    Even though the PDF is a contract, we force `--doc-type invoice`.
+    The mock raises LLMExtractionError so we can verify which doc_type
+    was passed to extract_document – invoice path must be taken.
+    """
     monkeypatch.chdir(tmp_path)
     pdf_path, gt = _prepare_inbox(tmp_path)  # contract PDF
 
-    # Force invoice processing; extract_invoice should be called (not extract_contract)
+    from invoicebot.extractors import LLMExtractionError
+
     with patch(
-        "invoicebot.cli.extract_invoice",
-        side_effect=__import__(
-            "invoicebot.extractors", fromlist=["LLMExtractionError"]
-        ).LLMExtractionError("forced failure for test"),
-    ) as mock_inv, patch(
-        "invoicebot.cli.extract_contract",
-    ) as mock_con:
+        "invoicebot.cli.extract_document",
+        side_effect=LLMExtractionError("forced failure for test"),
+    ) as mock_extract:
         result = runner.invoke(
             app, ["process", "inbox", "--doc-type", "invoice"]
         )
 
     assert result.exit_code == 0, result.output
-    mock_inv.assert_called_once()      # invoice path taken
-    mock_con.assert_not_called()       # contract path NOT taken
+    mock_extract.assert_called_once()
+    # Critical check: extract_document was called with doc_type="invoice"
+    # (not "contract" – explicit flag overrides auto-detection)
+    assert mock_extract.call_args.args[1] == "invoice"
 
 
 def test_process_contract_low_confidence_goes_to_review(tmp_path: Path, monkeypatch):
@@ -186,7 +198,7 @@ def test_process_contract_low_confidence_goes_to_review(tmp_path: Path, monkeypa
     bad_gt["key_obligations"] = []  # -0.05
 
     with patch(
-        "invoicebot.cli.extract_contract",
+        "invoicebot.cli.extract_document",
         return_value=_make_contract_result(bad_gt),
     ):
         result = runner.invoke(
@@ -219,7 +231,7 @@ def test_show_displays_contract(tmp_path: Path, monkeypatch):
     pdf_path, gt = _prepare_inbox(tmp_path)
 
     with patch(
-        "invoicebot.cli.extract_contract",
+        "invoicebot.cli.extract_document",
         return_value=_make_contract_result(gt),
     ):
         result_proc = runner.invoke(
@@ -244,7 +256,7 @@ def test_summary_includes_doc_type_column(tmp_path: Path, monkeypatch):
     pdf_path, gt = _prepare_inbox(tmp_path)
 
     with patch(
-        "invoicebot.cli.extract_contract",
+        "invoicebot.cli.extract_document",
         return_value=_make_contract_result(gt),
     ):
         result = runner.invoke(
