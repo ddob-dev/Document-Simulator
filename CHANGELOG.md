@@ -6,6 +6,187 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · [SemVer](htt
 
 ---
 
+## [1.3.0] – 2025-12-23
+
+### Release: Complete Document Set
+
+Three new document types (quote, receipt, credit note), multi-class auto-detection, unified extraction interface.
+
+All v1.2 commands continue to work unchanged (100 % backwards compatible).
+
+#### Added
+
+**Feature A – Quotes (new document type)**
+- New model: `Quote` (16 fields) + `QuoteLine`
+- New prompt: `config/prompts/quote_v1.0.txt` + `quote_simple.txt` (fallback)
+- New validator: `validators/quote_validator.py` – 9 rules
+  - Critical: `quote_number`, `quote_date`, `vendor_name`, `customer_name`, `amount_gross`
+  - Warnings: amount sums, line sums, `valid_until` ordering, VAT ID format, VAT rate
+- New simulator: `simulator/quote_templates.py` (ReportLab layout)
+  - `invoicebot simulate --doc-type quote`
+  - Prefix `QTE-YYYY-NNNN`
+- Exporters: Excel sheets `Quotes` + `Quote Items`; CSV with `lines_json`; GSheets tabs `Quotes` + `Quote Items`
+
+**Feature B – Receipts (new document type)**
+- New model: `Receipt` (9 fields – **no line items**)
+  - `receipt_number` is **REQUIRED** (legally mandated)
+- New prompt: `config/prompts/receipt_v1.0.txt` + `receipt_simple.txt`
+- New validator: `validators/receipt_validator.py` – 5 critical + VAT ID + payment method info
+- New simulator: `simulator/receipt_templates.py`
+  - Single-column layout (no line items)
+  - Prefix `RCP-YYYY-NNNN`
+  - Payer is person name (Faker), payee is company
+- Exporters: **single sheet** `Receipts` in Excel; **single tab** in GSheets (no items sheet)
+
+**Feature C – Credit Notes (new document type)**
+- New model: `CreditNote` (16 fields) + `CreditLine`
+  - Includes `vat_rate`, `original_invoice_number`, `reason`
+- New prompt: `config/prompts/credit_note_v1.0.txt` + `credit_note_simple.txt`
+- New validator: `validators/credit_note_validator.py` – 9 rules
+- New simulator: `simulator/credit_note_templates.py` (purple banner to distinguish)
+  - Prefix `CRN-YYYY-NNNN`
+- Exporters: Excel sheets `Credit Notes` + `Credit Note Items`; CSV with `lines_json`; GSheets tabs `Credit Notes` + `Credit Note Items`
+
+**Feature D – Multi-class auto-detection (5 types)**
+- Extended `extractors/doc_classifier.py`:
+  - 5 signal pattern sets (invoice, contract, quote, receipt, credit_note)
+  - `classify_document()` returns 5-key dict `{invoice_signals, contract_signals, quote_signals, receipt_signals, credit_note_signals}`
+  - Tie-break priority: invoice > contract > quote > receipt > credit_note
+  - All-zero default: invoice (safe)
+- Records include `doc_type_signals` with all 5 counts (for debugging)
+
+**Feature E – Unified extraction interface**
+- New function: `extract_document(text, doc_type, ...)` – single generic extractor for all 5 types
+- New dataclass: `DocumentResult` (replaces `LLMResult` / `ContractResult` internally)
+- `_MODEL_BY_TYPE`, `_SYSTEM_PROMPT_BY_TYPE`, `_NUMBER_FIELD_BY_TYPE` registries
+- Prompt path resolution: default `config/prompts/{doc_type}_v1.0.txt` (or `_simple.txt`)
+- `extract_invoice()` and `extract_contract()` kept as **thin wrappers** – signatures + return types unchanged (backwards compat)
+- ~250 lines of duplicated code consolidated into one function
+
+**Feature F – Exporters + benchmark for all 5 types**
+- `exporters/_common.py`: 5 new field sets
+  - `QUOTE_HEADER_FIELDS` / `QUOTE_ITEM_FIELDS` (24 + 7 columns)
+  - `RECEIPT_HEADER_FIELDS` (17 columns – no items)
+  - `CREDIT_NOTE_HEADER_FIELDS` / `CREDIT_NOTE_ITEM_FIELDS` (24 + 7 columns)
+- `exporters/excel.py`: **config-driven** via `_EXCEL_CONFIG` dict (5 entries)
+  - Receipt → single sheet; others → 2 sheets
+- `exporters/csv.py`: **config-driven** via `_CSV_CONFIG` dict (5 entries)
+  - `lines_json` for quote/credit_note; no lines for receipt
+- `exporters/gsheets.py`: **config-driven** via `_GSHEETS_CONFIG` dict (5 entries)
+  - Receipt → single tab; others → 2 tabs
+- `utils/comparison.py`:
+  - `compare_quote()`, `compare_receipt()`, `compare_credit_note()`
+  - `QUOTE_CRITICAL_FIELDS`, `RECEIPT_CRITICAL_FIELDS`, `CREDIT_NOTE_CRITICAL_FIELDS`
+  - `quote_critical_accuracy()`, `receipt_critical_accuracy()`, `credit_note_critical_accuracy()`
+- `cli.py benchmark`:
+  - `--doc-type {invoice, contract, quote, receipt, credit_note, mixed}`
+  - Mixed = 5-type cycle (invoice → contract → quote → receipt → credit_note)
+  - Reports classifier accuracy in mixed mode
+  - Per-record `doc_type` in verbose output
+- `cli.py export`:
+  - `--doc-type {invoice, contract, quote, receipt, credit_note, all}`
+  - `--doc-type all` → 5 files per format (only types with records)
+  - File naming: `quotes_<ts>.xlsx`, `receipts_<ts>.xlsx`, `credit_notes_<ts>.xlsx`
+- `cli.py process`:
+  - `--doc-type {auto, invoice, contract, quote, receipt, credit_note}`
+  - Uses unified `extract_document()` for all 5 types
+  - Payload includes all 5 keys (one populated, rest `null`)
+  - `--prompt-version` validation for all 5 types
+- `cli.py show`:
+  - New helpers: `_show_quote()`, `_show_receipt()`, `_show_credit_note()`
+  - Auto-fallback to populated payload if `doc_type` mismatches
+- `cli.py review list`:
+  - 5-type display (per-type number + party + amount)
+  - Fixed `no_wrap` on `Doc ID` column to prevent truncation
+- `cli.py simulate`:
+  - `--doc-type {invoice, contract, quote, receipt, credit_note, mixed}`
+  - Mixed = 5-type cycle
+- `config.py` + `config.yaml`:
+  - 5 new GSheets worksheet names (`worksheet_quotes`, `worksheet_quote_items`, `worksheet_receipts`, `worksheet_credit_notes`, `worksheet_credit_note_items`)
+
+#### Changed
+
+**`simulator/generator.py`** – 5-type support
+- New builders: `_build_quote_data`, `_build_receipt_data`, `_build_credit_note_data`
+- New prefixes: `QTE-`, `RCP-`, `CRN-`
+- `_DOC_TYPE_CYCLE = (invoice, contract, quote, receipt, credit_note)` for mixed mode
+- **Breaking change to `mixed` semantics:** mixed mode now cycles through all 5 types (was: invoice + contract alternation in v1.2)
+  - Impact: 2 test updates (documented in tests)
+
+**`simulator/data.py`** – new pools
+- `_QUOTE_TERMS_POOL` + `random_quote_terms()`
+- `_PAYMENT_METHODS_POOL` + `random_payment_method()`
+- `_CREDIT_REASONS_POOL` + `random_credit_reason()`
+- `_FIRST_NAMES` / `_LAST_NAMES` + `random_person_name()` (for receipt payer)
+
+**`extractors/doc_classifier.py`** – multi-class
+- Replaced 2-signal structure with 5-signal dict
+- New `_TIE_BREAK_ORDER` constant
+- Breaking change: `signals` dict now has **5 keys** (was 2)
+  - Impact: existing tests using `signals["invoice_signals"]` / `signals["contract_signals"]` still work (additional keys are ignored)
+
+**`models/record.py`** – `ExtractionRecord` extended
+- `doc_type: Literal["invoice", "contract", "quote", "receipt", "credit_note"]` (was: 2 types)
+- New optional fields: `quote`, `receipt`, `credit_note` (all `| None = None`)
+- Fully backwards compatible with v1.1/v1.2 records
+
+**`validators/__init__.py`** – exports updated
+- Now exports 5 validators + shared `ValidationResult`
+
+#### Fixed
+
+- **`receipt_number` is required** – legally mandated on real receipts (was initially proposed as optional in ADD; user feedback corrected this before implementation)
+- **`vat_rate` added to `CreditNote`** – after charter review (initially proposed without)
+- **`review_list` column truncation** – `Doc ID` column was truncated by Rich when 7 columns exceeded terminal width; `no_wrap=True` on Doc ID + Type + Number columns prevents this
+
+#### Tests
+
+- **~523 fast tests** (was ~460 in v1.2, +63 new)
+- New test files:
+  - `test_quote_model.py` (9 tests)
+  - `test_receipt_model.py` (9 tests)
+  - `test_credit_note_model.py` (10 tests)
+  - `test_quote_validator.py` (~20 tests)
+  - `test_receipt_validator.py` (~18 tests)
+  - `test_credit_note_validator.py` (~24 tests)
+  - `test_quote_simulator.py` (4 tests)
+  - `test_receipt_simulator.py` (4 tests)
+  - `test_credit_note_simulator.py` (4 tests)
+  - `test_doc_classifier_multiclass.py` (~17 tests)
+  - `test_extract_document.py` (~22 tests)
+  - `test_cli_simulate_all.py` (11 tests)
+  - `test_cli_benchmark.py` (10 tests)
+  - `test_cli_export_all.py` (9 tests)
+- Extended: `test_models.py` (+4), `test_comparison.py` (+21), `test_exporters.py` (+17), `test_gsheets_exporter.py` (+5)
+- Updated: `test_doc_classifier.py` (2 tests – 5-key dict), `test_contract_simulator.py` (1 test – mixed 5-type), `test_cli_process_contract.py` (extract_document mocks)
+
+#### Documentation
+
+- `docs/CHARTER_v1.3.md`
+- `docs/ADD_v1.3.md`
+- Updated: `README.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md`, `docs/TROUBLESHOOTING.md`, `docs/DEMO.md`
+
+#### Backwards compatibility
+
+- All v1.2 commands, flags, config keys work unchanged
+- All v1.2 JSON records load correctly (`doc_type` defaults to `"invoice"`, new fields default to `None`)
+- `extract_invoice()` and `extract_contract()` signatures + return types unchanged
+- `_render_prompt(template, text)` with 2 args works for all templates (all 5 placeholders supported)
+- `invoicebot export` without `--doc-type` still exports invoices only
+- `invoicebot simulate` without `--doc-type` still generates invoices only
+- `invoicebot process` without `--doc-type` auto-detects (invoice tie-break)
+- **One behavioural change**: `simulate --doc-type mixed` now produces 5-type cycle (was 2-type)
+
+#### Known limitations
+
+- **Multi-class classifier uses English keyword signals only** – Slovenian-language quotes/receipts/credit notes may need explicit `--doc-type`
+- **Credit note validator**: `credit_date >= original_invoice_date` rule (ADD §5.3) not implemented (model has no `original_invoice_date` field – only `original_invoice_number`); deferred to v2.0 integration
+- **Receipt extraction** relies on English labels – multilingual receipts may need explicit `--doc-type receipt`
+- **`format_schema` needs Ollama ≥ 0.5** – older versions fall back to generic JSON mode
+- **No parallel processing** – still single-threaded (Ollama parallelization rationale unchanged from v1.1)
+
+---
+
 ## [1.2.0] – 2026-12-20
 
 ### Release: Invoices and contracts
