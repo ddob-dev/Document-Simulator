@@ -1,4 +1,4 @@
-# Architecture – Smart Document Simulator v1.2
+# Architecture – Smart Document Simulator v1.3
 
 Technical overview. 
 
