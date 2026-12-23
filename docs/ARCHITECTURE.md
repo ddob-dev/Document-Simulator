@@ -53,7 +53,13 @@ src/invoicebot/
 ├── logging.py              # loguru setup
 ├── models/
 │   ├── invoice.py          # Invoice, InvoiceLine
+│   ├── contract.py         # Contract
+│   ├── quote.py            # Quote, QuoteLine          ← v1.3
+│   ├── receipt.py          # Receipt                   ← v1.3
+│   ├── credit_note.py      # CreditNote, CreditLine    ← v1.3
 │   └── record.py           # ExtractionRecord (audit)
+├── fetchers/               # ← v1.1
+│   └── imap_fetcher.py
 ├── extractors/
 │   ├── pdf_text.py         # pypdf
 │   ├── ocr.py              # Tesseract + Poppler
@@ -61,12 +67,15 @@ src/invoicebot/
 │   └── doc_classifier.py   # ← v1.2: invoice vs contract heuristic
 ├── validators/
 │   ├── invoice_validator.py
-│   └── contract_validator.py   # ← v1.2
+│   ├── contract_validator.py
+│   ├── quote_validator.py       # ← v1.3
+│   ├── receipt_validator.py     # ← v1.3
+│   └── credit_note_validator.py # ← v1.3
 ├── exporters/
-│   ├── _common.py          # ← v1.1: shared row builders (invoice + contract)
-│   ├── excel.py
-│   ├── csv.py
-│   └── gsheets.py
+│   ├── _common.py          # 5 field sets
+│   ├── excel.py            # config-driven (5 types)
+│   ├── csv.py              # config-driven (5 types)
+│   └── gsheets.py          # config-driven (5 types)
 ├── simulator/
 │   ├── generator.py        # orchestrator
 │   ├── data.py             # Faker + custom lists
@@ -74,6 +83,9 @@ src/invoicebot/
 │   ├── contract_templates.py   # ← v1.2: contract ReportLab template
 │   ├── scanner.py          # PDF degradation
 │   ├── validators.py       # Fictional TI VAT (mod 11) & IBAN (mod 97)
+│   ├── quote_templates.py           # ← v1.3
+│   ├── receipt_templates.py         # ← v1.3
+│   └── credit_note_templates.py     # ← v1.3
 │   ├── fonts.py            # TTF discovery
 │   └── manifest.py         # manifest.json
 └── utils/
@@ -205,6 +217,12 @@ All three are **local** and checked by `invoicebot doctor`.
 | 22 | **`aggregate_accuracy` unions field sets** | Mixed doc-type benchmark requires per-field averaging over records that contain the field |
 | 23 | **CLI overrides recorded in audit JSON** | Reproducibility – know which model/prompt/temperature produced each record |
 | 24 | **Cross-platform – `pathlib` + `platform.system()`** | Install hints vary per OS; `run.sh` mirrors `run.ps1` |
+| 25 | **`receipt_number` is required** | Legally mandated on real receipts; not optional |
+| 26 | **Receipt = single sheet/tab** | No line items – simpler output; exports only `Receipts` (no items sheet) |
+| 27 | **`vat_rate` in CreditNote** | Needed for consistency with invoice; credit notes may have mixed rates per line |
+| 28 | **Multi-class classifier – tie-break priority** | invoice > contract > quote > receipt > credit_note (most common first); all-zero → invoice |
+| 29 | **Unified `extract_document()` interface** | Consolidates ~250 lines of duplicated code; keeps `extract_invoice` / `extract_contract` as thin wrappers for back-compat |
+| 30 | **Config-driven exporters** | `_EXCEL_CONFIG`, `_CSV_CONFIG`, `_GSHEETS_CONFIG` dicts – adding a 6th doc type is a config entry, not new code |
 
 ---
 
