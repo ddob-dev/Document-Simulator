@@ -409,3 +409,135 @@ def test_gsheets_invalid_doc_type(tmp_path: Path):
     cfg = _config(tmp_path)
     with pytest.raises(GSheetsError, match="Invalid doc_type"):
         export_to_gsheets([], cfg, doc_type="bogus")
+
+
+
+# ---------------------------------------------------------------- quote/receipt/credit_note (v1.3)
+
+
+def _quote_gsheets_record(doc_id: str = "qte111") -> dict:
+    return {
+        "stage": "validated",
+        "doc_type": "quote",
+        "method": "digital",
+        "doc_id": doc_id,
+        "source_path": f"inbox/QTE-2025-{doc_id[-3:]}.pdf",
+        "extracted_at": "2025-03-15T10:30:00",
+        "invoice": None, "contract": None, "receipt": None, "credit_note": None,
+        "quote": {
+            "quote_number": "QTE-2025-0001",
+            "quote_date": "2025-03-15",
+            "valid_until": "2025-04-15",
+            "vendor_name": "ACME Ltd.",
+            "customer_name": "Customer Inc.",
+            "amount_net": "100.00", "amount_vat": "22.00",
+            "amount_gross": "122.00", "vat_rate": "22.0",
+            "currency": "EUR",
+            "lines": [{"description": "Service", "quantity": "1",
+                       "unit_price": "100.00", "total": "100.00"}],
+            "terms": "Net 30",
+        },
+        "llm": {"model": "qwen2.5:7b", "prompt_version": "quote_v1.0",
+                "temperature": 0.0, "retries": 0, "fallback_used": False,
+                "duration_ms": 1000, "raw_response": "{}"},
+        "validation": {"confidence": 1.0, "warnings": [],
+                       "needs_review": False, "critical_missing": []},
+    }
+
+
+def _receipt_gsheets_record(doc_id: str = "rcp111") -> dict:
+    return {
+        "stage": "validated",
+        "doc_type": "receipt",
+        "method": "digital",
+        "doc_id": doc_id,
+        "source_path": f"inbox/RCP-2025-{doc_id[-3:]}.pdf",
+        "extracted_at": "2025-03-15T10:30:00",
+        "invoice": None, "contract": None, "quote": None, "credit_note": None,
+        "receipt": {
+            "receipt_number": "RCP-2025-0001",
+            "receipt_date": "2025-03-15",
+            "payer_name": "John Doe",
+            "payee_name": "ACME Ltd.",
+            "payee_vat_id": "TI12345678",
+            "amount": "122.00", "currency": "EUR",
+            "payment_method": "card", "reference": "RAC-2024-0042",
+        },
+        "llm": {"model": "qwen2.5:7b", "prompt_version": "receipt_v1.0",
+                "temperature": 0.0, "retries": 0, "fallback_used": False,
+                "duration_ms": 1000, "raw_response": "{}"},
+        "validation": {"confidence": 1.0, "warnings": [],
+                       "needs_review": False, "critical_missing": []},
+    }
+
+
+def test_gsheets_quote_dry_run(tmp_path: Path):
+    cfg = _config(tmp_path)
+    result = export_to_gsheets(
+        [_quote_gsheets_record()], cfg, dry_run=True, doc_type="quote"
+    )
+    assert result.invoices_written == 1
+    assert result.lines_written == 1
+
+
+def test_gsheets_quote_uses_quote_tabs(tmp_path: Path):
+    cfg = _config(tmp_path)
+    mock_ws_q = MagicMock()
+    mock_ws_qi = MagicMock()
+    mock_sh = MagicMock()
+    mock_sh.worksheet.side_effect = [mock_ws_q, mock_ws_qi]
+    mock_client = MagicMock()
+    mock_client.open_by_key.return_value = mock_sh
+
+    with patch(
+        "invoicebot.exporters.gsheets.GSCredentials.from_service_account_file",
+        return_value=MagicMock(),
+    ), patch(
+        "invoicebot.exporters.gsheets.gspread.authorize",
+        return_value=mock_client,
+    ):
+        export_to_gsheets([_quote_gsheets_record()], cfg, doc_type="quote")
+
+    # Two tabs written
+    mock_ws_q.update.assert_called_once()
+    mock_ws_qi.update.assert_called_once()
+
+
+def test_gsheets_receipt_single_tab(tmp_path: Path):
+    """Receipt uses ONLY ONE tab (no items tab)."""
+    cfg = _config(tmp_path)
+    mock_ws_r = MagicMock()
+    mock_sh = MagicMock()
+    mock_sh.worksheet.side_effect = [mock_ws_r]  # only one call!
+    mock_client = MagicMock()
+    mock_client.open_by_key.return_value = mock_sh
+
+    with patch(
+        "invoicebot.exporters.gsheets.GSCredentials.from_service_account_file",
+        return_value=MagicMock(),
+    ), patch(
+        "invoicebot.exporters.gsheets.gspread.authorize",
+        return_value=mock_client,
+    ):
+        result = export_to_gsheets(
+            [_receipt_gsheets_record()], cfg, doc_type="receipt"
+        )
+
+    assert result.invoices_written == 1
+    assert result.lines_written == 0  # no items
+    mock_ws_r.update.assert_called_once()
+
+
+def test_gsheets_receipt_dry_run(tmp_path: Path):
+    cfg = _config(tmp_path)
+    result = export_to_gsheets(
+        [_receipt_gsheets_record()], cfg, dry_run=True, doc_type="receipt"
+    )
+    assert result.invoices_written == 1
+    assert result.lines_written == 0
+
+
+def test_gsheets_invalid_doc_type(tmp_path: Path):
+    cfg = _config(tmp_path)
+    with pytest.raises(GSheetsError, match="Invalid doc_type"):
+        export_to_gsheets([], cfg, doc_type="bogus")
