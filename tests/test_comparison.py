@@ -8,13 +8,22 @@ import pytest
 
 from invoicebot.utils import (
     CONTRACT_CRITICAL_FIELDS,
+    CREDIT_NOTE_CRITICAL_FIELDS,
     CRITICAL_FIELDS,
+    QUOTE_CRITICAL_FIELDS,
+    RECEIPT_CRITICAL_FIELDS,
     aggregate_accuracy,
     compare_contract,
+    compare_credit_note,
     compare_invoice,
+    compare_quote,
+    compare_receipt,
     contract_critical_accuracy,
+    credit_note_critical_accuracy,
     critical_accuracy,
     overall_accuracy,
+    quote_critical_accuracy,
+    receipt_critical_accuracy,
 )
 
 
@@ -423,3 +432,236 @@ def test_contract_critical_missing_defaults_to_zero():
     crit = contract_critical_accuracy(agg)
     assert crit["contract_number"] == 1.0
     assert crit["contract_value"] == 0.0
+
+
+
+# ====================================================================
+# Quote comparison (v1.3)
+# ====================================================================
+
+
+def _quote(
+    quote_number: str = "QTE-2025-0001",
+    *,
+    net: str = "100.00",
+    vat: str = "22.00",
+    gross: str = "122.00",
+    lines: list[dict] | None = None,
+    vendor_name: str = "ACME Ltd.",
+    customer_name: str = "Customer Inc.",
+) -> dict:
+    if lines is None:
+        lines = [
+            {"description": "Service", "quantity": "1",
+             "unit_price": "100.00", "total": "100.00"}
+        ]
+    return {
+        "quote_number": quote_number,
+        "quote_date": "2025-03-15",
+        "valid_until": "2025-04-15",
+        "vendor_name": vendor_name,
+        "vendor_vat_id": "TI12345679",
+        "vendor_address": "Slovenska 1, 1000 Ljubljana",
+        "customer_name": customer_name,
+        "customer_vat_id": "TI87654321",
+        "customer_address": "Prešernova 5, 2000 Maribor",
+        "amount_net": net,
+        "amount_vat": vat,
+        "amount_gross": gross,
+        "vat_rate": "22.0",
+        "currency": "EUR",
+        "lines": lines,
+        "terms": "Payment within 30 days",
+    }
+
+
+def test_quote_perfect_match():
+    q = _quote()
+    result = compare_quote(q, q)
+    assert all(v == 1.0 for v in result.values()), result
+
+
+def test_quote_number_mismatch():
+    result = compare_quote(_quote("QTE-2025-0001"), _quote("QTE-2025-0002"))
+    assert result["quote_number"] == 0.0
+    assert result["vendor_name"] == 1.0
+
+
+def test_quote_amount_within_tolerance():
+    result = compare_quote(_quote(gross="122.00"), _quote(gross="122.01"))
+    assert result["amount_gross"] == 1.0
+
+
+def test_quote_amount_outside_tolerance():
+    result = compare_quote(_quote(gross="122.00"), _quote(gross="122.10"))
+    assert result["amount_gross"] == 0.0
+
+
+def test_quote_lines_count():
+    assert compare_quote(_quote(), _quote())["lines_count"] == 1.0
+
+
+def test_quote_critical_fields_set():
+    agg = {
+        "quote_number": 1.0,
+        "quote_date": 0.9,
+        "vendor_name": 1.0,
+        "customer_name": 1.0,
+        "amount_gross": 0.95,
+        "vendor_address": 0.5,
+    }
+    crit = quote_critical_accuracy(agg)
+    assert set(crit.keys()) == set(QUOTE_CRITICAL_FIELDS)
+    assert crit["quote_number"] == 1.0
+    assert "vendor_address" not in crit
+
+
+# ====================================================================
+# Receipt comparison (v1.3)
+# ====================================================================
+
+
+def _receipt(
+    receipt_number: str = "RCP-2025-0001",
+    *,
+    amount: str = "122.00",
+    payer_name: str = "John Doe",
+    payee_name: str = "ACME Ltd.",
+) -> dict:
+    return {
+        "receipt_number": receipt_number,
+        "receipt_date": "2025-03-15",
+        "payer_name": payer_name,
+        "payee_name": payee_name,
+        "payee_vat_id": "TI12345679",
+        "amount": amount,
+        "currency": "EUR",
+        "payment_method": "card",
+        "reference": "RAC-2024-0042",
+    }
+
+
+def test_receipt_perfect_match():
+    r = _receipt()
+    result = compare_receipt(r, r)
+    assert all(v == 1.0 for v in result.values()), result
+
+
+def test_receipt_number_mismatch():
+    result = compare_receipt(_receipt("RCP-1"), _receipt("RCP-2"))
+    assert result["receipt_number"] == 0.0
+    assert result["payer_name"] == 1.0
+
+
+def test_receipt_amount_within_tolerance():
+    result = compare_receipt(_receipt(amount="122.00"), _receipt(amount="122.01"))
+    assert result["amount"] == 1.0
+
+
+def test_receipt_amount_outside_tolerance():
+    result = compare_receipt(_receipt(amount="122.00"), _receipt(amount="122.10"))
+    assert result["amount"] == 0.0
+
+
+def test_receipt_no_lines_fields():
+    """Receipt comparator must not include line-related keys."""
+    result = compare_receipt(_receipt(), _receipt())
+    assert "lines_count" not in result
+    assert "line_description" not in result
+    assert "line_total" not in result
+
+
+def test_receipt_critical_fields_set():
+    agg = {
+        "receipt_number": 1.0,
+        "receipt_date": 1.0,
+        "payer_name": 1.0,
+        "payee_name": 1.0,
+        "amount": 1.0,
+        "currency": 1.0,  # not critical
+    }
+    crit = receipt_critical_accuracy(agg)
+    assert set(crit.keys()) == set(RECEIPT_CRITICAL_FIELDS)
+    assert crit["amount"] == 1.0
+    assert "currency" not in crit
+
+
+# ====================================================================
+# Credit Note comparison (v1.3)
+# ====================================================================
+
+
+def _credit_note(
+    credit_number: str = "CRN-2025-0001",
+    *,
+    net: str = "100.00",
+    vat: str = "22.00",
+    gross: str = "122.00",
+    lines: list[dict] | None = None,
+) -> dict:
+    if lines is None:
+        lines = [
+            {"description": "Returned goods", "quantity": "1",
+             "unit_price": "100.00", "total": "100.00"}
+        ]
+    return {
+        "credit_number": credit_number,
+        "credit_date": "2025-03-15",
+        "vendor_name": "ACME Ltd.",
+        "vendor_vat_id": "TI12345679",
+        "vendor_address": "Slovenska 1, 1000 Ljubljana",
+        "customer_name": "Customer Inc.",
+        "customer_vat_id": "TI87654321",
+        "customer_address": "Prešernova 5, 2000 Maribor",
+        "amount_net": net,
+        "amount_vat": vat,
+        "amount_gross": gross,
+        "vat_rate": "22.0",
+        "currency": "EUR",
+        "original_invoice_number": "RAC-2024-0042",
+        "reason": "return",
+        "lines": lines,
+    }
+
+
+def test_credit_note_perfect_match():
+    cn = _credit_note()
+    result = compare_credit_note(cn, cn)
+    assert all(v == 1.0 for v in result.values()), result
+
+
+def test_credit_note_number_mismatch():
+    result = compare_credit_note(_credit_note("CRN-1"), _credit_note("CRN-2"))
+    assert result["credit_number"] == 0.0
+    assert result["vendor_name"] == 1.0
+
+
+def test_credit_note_amount_within_tolerance():
+    result = compare_credit_note(
+        _credit_note(gross="122.00"), _credit_note(gross="122.01")
+    )
+    assert result["amount_gross"] == 1.0
+
+
+def test_credit_note_reason_mismatch():
+    p = _credit_note()
+    e = _credit_note()
+    p["reason"] = "return"
+    e["reason"] = "discount"
+    result = compare_credit_note(p, e)
+    assert result["reason"] == 0.0
+
+
+def test_credit_note_critical_fields_set():
+    agg = {
+        "credit_number": 1.0,
+        "credit_date": 0.9,
+        "vendor_name": 1.0,
+        "customer_name": 1.0,
+        "amount_gross": 0.95,
+        "reason": 0.5,  # not critical
+    }
+    crit = credit_note_critical_accuracy(agg)
+    assert set(crit.keys()) == set(CREDIT_NOTE_CRITICAL_FIELDS)
+    assert crit["credit_number"] == 1.0
+    assert "reason" not in crit
