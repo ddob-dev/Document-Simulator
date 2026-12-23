@@ -60,3 +60,8 @@ gsheets:
   worksheet_lines: "Line Items"
   worksheet_contracts: "Contracts"
   worksheet_contract_items: "Contract Items"
+  worksheet_quotes: "Quotes"
+  worksheet_quote_items: "Quote Items"
+  worksheet_receipts: "Receipts"
+  worksheet_credit_notes: "Credit Notes"
+  worksheet_credit_note_items: "Credit Note Items"
