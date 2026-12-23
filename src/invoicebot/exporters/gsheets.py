@@ -1,4 +1,4 @@
-"""Google Sheets export via gspread (invoices and contracts)."""
+"""Google Sheets export via gspread (v1.3 – 5 types)."""
 
 from __future__ import annotations
 
@@ -11,12 +11,22 @@ from loguru import logger
 from ._common import (
     CONTRACT_HEADER_LABELS,
     CONTRACT_ITEM_FIELDS,
+    CREDIT_NOTE_HEADER_LABELS,
+    CREDIT_NOTE_ITEM_FIELDS,
     HEADER_LABELS,
     LINE_FIELDS,
+    QUOTE_HEADER_LABELS,
+    QUOTE_ITEM_FIELDS,
+    RECEIPT_HEADER_LABELS,
     build_contract_header_row,
     build_contract_item_rows,
+    build_credit_note_header_row,
+    build_credit_note_item_rows,
     build_header_row,
     build_line_rows,
+    build_quote_header_row,
+    build_quote_item_rows,
+    build_receipt_header_row,
     to_gsheets_value,
 )
 
@@ -30,8 +40,6 @@ except ImportError:  # pragma: no cover
 
 SCOPES = ["https://www.googleapis.com/auth/spreadsheets"]
 
-_VALID_DOC_TYPES = ("invoice", "contract")
-
 
 class GSheetsError(Exception):
     """Raised on any Google Sheets export failure."""
@@ -41,16 +49,75 @@ class GSheetsError(Exception):
 class GSheetsResult:
     """Result of a gsheets export.
 
-    Field names kept for backwards compatibility:
-    - ``invoices_written``: number of header rows written
-      (invoices or contracts depending on doc_type)
-    - ``lines_written``: number of item rows written
-      (line items or contract obligations)
+    ``invoices_written`` = header rows written (invoice/contract/quote/receipt/credit_note
+    depending on doc_type).
+    ``lines_written`` = item rows written (line items / obligations, or 0 for receipt).
     """
 
     invoices_written: int
     lines_written: int
     spreadsheet_url: str
+
+
+# ---------------------------------------------------------------- config
+
+# Per-doc_type sheet configuration
+# - header_ws_attr: which GSheetsConfig field holds the header worksheet name
+# - items_ws_attr:  which GSheetsConfig field holds the items worksheet name (None for receipt)
+# - header_labels:  list of column labels for the header worksheet
+# - header_builder: function(record) -> list[cells]
+# - item_fields:    list of column names for items worksheet (None for receipt)
+# - item_builder:   function(record) -> list[list[cells]] (None for receipt)
+# - payload_key:    key in the record dict
+_GSHEETS_CONFIG: dict[str, dict] = {
+    "invoice": {
+        "header_ws_attr": "worksheet_invoices",
+        "items_ws_attr":  "worksheet_lines",
+        "header_labels":  HEADER_LABELS,
+        "header_builder": build_header_row,
+        "item_fields":    LINE_FIELDS,
+        "item_builder":   build_line_rows,
+        "payload_key":    "invoice",
+    },
+    "contract": {
+        "header_ws_attr": "worksheet_contracts",
+        "items_ws_attr":  "worksheet_contract_items",
+        "header_labels":  CONTRACT_HEADER_LABELS,
+        "header_builder": build_contract_header_row,
+        "item_fields":    CONTRACT_ITEM_FIELDS,
+        "item_builder":   build_contract_item_rows,
+        "payload_key":    "contract",
+    },
+    "quote": {
+        "header_ws_attr": "worksheet_quotes",
+        "items_ws_attr":  "worksheet_quote_items",
+        "header_labels":  QUOTE_HEADER_LABELS,
+        "header_builder": build_quote_header_row,
+        "item_fields":    QUOTE_ITEM_FIELDS,
+        "item_builder":   build_quote_item_rows,
+        "payload_key":    "quote",
+    },
+    "receipt": {
+        "header_ws_attr": "worksheet_receipts",
+        "items_ws_attr":  None,  # single tab
+        "header_labels":  RECEIPT_HEADER_LABELS,
+        "header_builder": build_receipt_header_row,
+        "item_fields":    None,
+        "item_builder":   None,
+        "payload_key":    "receipt",
+    },
+    "credit_note": {
+        "header_ws_attr": "worksheet_credit_notes",
+        "items_ws_attr":  "worksheet_credit_note_items",
+        "header_labels":  CREDIT_NOTE_HEADER_LABELS,
+        "header_builder": build_credit_note_header_row,
+        "item_fields":    CREDIT_NOTE_ITEM_FIELDS,
+        "item_builder":   build_credit_note_item_rows,
+        "payload_key":    "credit_note",
+    },
+}
+
+_VALID_DOC_TYPES = tuple(_GSHEETS_CONFIG.keys())
 
 
 # ---------------------------------------------------------------- public API
@@ -64,23 +131,14 @@ def export_to_gsheets(
     append: bool = False,
     doc_type: str = "invoice",
 ) -> GSheetsResult:
-    """Export records to two Google Sheets worksheets.
+    """Export records to Google Sheets worksheets matching the doc_type.
 
-    Args:
-        records: Iterable of record dicts.
-        config: AppConfig (uses ``config.gsheets``).
-        dry_run: Build rows and return summary; do not call Google API.
-        append: If True, append rows to the bottom; else overwrite.
-        doc_type: "invoice" → tabs "Invoices" + "Line Items";
-            "contract" → tabs "Contracts" + "Contract Items".
-
-    Raises:
-        GSheetsError: on missing config, credentials, or API failure.
+    Receipt uses a single tab (no items); others use two tabs.
     """
-    if doc_type not in _VALID_DOC_TYPES:
+    if doc_type not in _GSHEETS_CONFIG:
         raise GSheetsError(
             f"Invalid doc_type for gsheets: {doc_type!r}. "
-            f"Use invoice or contract."
+            f"Use one of: {_VALID_DOC_TYPES}."
         )
 
     if gspread is None or GSCredentials is None:
@@ -102,27 +160,24 @@ def export_to_gsheets(
             f"See docs/SETUP_GOOGLE_SHEETS.md."
         )
 
+    cfg = _GSHEETS_CONFIG[doc_type]
+    payload_key = cfg["payload_key"]
+    header_builder = cfg["header_builder"]
+    item_builder = cfg["item_builder"]
+
     # ---------------------------------------------------------- build rows
     header_rows: list[list] = []
     item_rows: list[list] = []
 
     for record in records:
-        if doc_type == "invoice":
-            if not isinstance(record.get("invoice"), dict):
-                continue
-            header_rows.append(
-                [to_gsheets_value(v) for v in build_header_row(record)]
-            )
-            for lr in build_line_rows(record):
-                item_rows.append([to_gsheets_value(v) for v in lr])
-        else:  # contract
-            if not isinstance(record.get("contract"), dict):
-                continue
-            header_rows.append(
-                [to_gsheets_value(v) for v in build_contract_header_row(record)]
-            )
-            for cr in build_contract_item_rows(record):
-                item_rows.append([to_gsheets_value(v) for v in cr])
+        if not isinstance(record.get(payload_key), dict):
+            continue
+        header_rows.append(
+            [to_gsheets_value(v) for v in header_builder(record)]
+        )
+        if item_builder is not None:
+            for row in item_builder(record):
+                item_rows.append([to_gsheets_value(v) for v in row])
 
     url = f"https://docs.google.com/spreadsheets/d/{gs_cfg.spreadsheet_id}"
 
@@ -138,16 +193,9 @@ def export_to_gsheets(
         )
 
     # ---------------------------------------------------------- worksheet names
-    if doc_type == "invoice":
-        header_ws_name = gs_cfg.worksheet_invoices
-        item_ws_name = gs_cfg.worksheet_lines
-        header_labels = HEADER_LABELS
-        item_fields = LINE_FIELDS
-    else:
-        header_ws_name = gs_cfg.worksheet_contracts
-        item_ws_name = gs_cfg.worksheet_contract_items
-        header_labels = CONTRACT_HEADER_LABELS
-        item_fields = CONTRACT_ITEM_FIELDS
+    header_ws_name = getattr(gs_cfg, cfg["header_ws_attr"])
+    item_ws_attr = cfg["items_ws_attr"]
+    item_ws_name = getattr(gs_cfg, item_ws_attr) if item_ws_attr else None
 
     # ---------------------------------------------------------- authenticate
     try:
@@ -164,13 +212,13 @@ def export_to_gsheets(
     # ---------------------------------------------------------- write
     try:
         header_ws = _get_or_create_worksheet(sh, header_ws_name)
-        item_ws = _get_or_create_worksheet(sh, item_ws_name)
-
-        _write_sheet(header_ws, header_labels, header_rows, append)
-        _write_sheet(item_ws, item_fields, item_rows, append)
-
+        _write_sheet(header_ws, cfg["header_labels"], header_rows, append)
         _freeze_first_row(header_ws)
-        _freeze_first_row(item_ws)
+
+        if item_ws_name is not None and cfg["item_fields"] is not None:
+            item_ws = _get_or_create_worksheet(sh, item_ws_name)
+            _write_sheet(item_ws, cfg["item_fields"], item_rows, append)
+            _freeze_first_row(item_ws)
 
     except GSheetsError:
         raise
