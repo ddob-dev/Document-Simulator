@@ -1,4 +1,4 @@
-# Troubleshooting – Smart Document Simulator v1.2
+# Troubleshooting – Smart Document Simulator v1.1
 
 Step-by-step. If it doesn't help, send the output of `invoicebot doctor` and the last lines of `logs/smartdoc.log`.
 
@@ -498,9 +498,91 @@ SMARTDOC_OCR__TESSERACT_CMD=/opt/homebrew/bin/tesseract
 
 ---
 
-## 9. Benchmark
+## 9. – Multi-type troubleshooting
 
-### 9.1 `pytest -m slow` reports `Ollama not available`
+### 9.1 Auto-detection picks the wrong type
+
+**Cause:** The multi-class classifier uses **English keyword signals**. If
+a quote is in Slovenian (e.g. "Ponudba" instead of "Quote"), it might classify
+as invoice (tie-break).
+
+**Check:** `doc_type_signals` in the record JSON shows all 5 counts:
+
+```powershell
+$r = Get-Content processed\<doc_id>.json -Raw | ConvertFrom-Json
+$r.doc_type_signals
+```
+
+**Solution:** Use explicit `--doc-type`:
+
+```powershell
+invoicebot process inbox --doc-type quote
+```
+
+### 9.2 Receipt export fails (missing sheet)
+
+**Symptom:** `KeyError: 'Receipt Items'` or similar in GSheets export.
+
+**Cause:** Receipts have **no items sheet** – only a single `Receipts` sheet/tab.
+
+**Check:** Your GSheets template config should have `worksheet_receipts: "Receipts"`
+but no `worksheet_receipt_items`.
+
+**Solution:** Verify `config/config.yaml`:
+```yaml
+gsheets:
+  worksheet_receipts: "Receipts"
+  # worksheet_receipt_items does NOT exist for receipts
+```
+
+### 9.3 `receipt_number` is null after extraction
+
+**Cause:** The receipt prompt marks `receipt_number` as **REQUIRED**. If the
+LLM returns `null`, the validator treats it as a critical missing field.
+
+**Check:** Look at `validation.warnings` in the record JSON:
+```json
+"warnings": ["Missing critical field: receipt_number"]
+```
+
+**Solution:**
+- The receipt PDF may genuinely lack a receipt number (some informal receipts).
+  In that case, the document will go to `review/` (correct behavior).
+- Or add `"receipt_number"` as a visible label to the PDF.
+
+### 9.4 `--doc-type all` produces fewer files than expected
+
+**Cause:** `--doc-type all` exports **only types that have records** in `processed/`.
+
+**Check:** `invoicebot stats` – see counts per doc type.
+
+**Solution:** Process documents of the missing types first, then re-export.
+
+### 9.5 Mixed benchmark reports `doc_type: ???` for some records
+
+**Cause:** Classifier tie-break picked invoice by default.
+
+**Solution:** This is expected behavior (safe default). Look at `doc_type_signals`
+in the verbose output to understand which signals matched.
+
+### 9.6 v1.2 tests fail after v1.3 upgrade (if you have custom tests)
+
+**Breaking changes to be aware of:**
+
+| Change | Impact | Fix |
+|---|---|---|
+| `simulate --doc-type mixed` now cycles **5 types** (was 2) | Old tests expecting 2-type alternation fail | Update to expect 5-type cycle |
+| `classify_document()` signals dict has **5 keys** (was 2) | Tests with `signals == {...}` (exact dict equality) fail | Check individual keys instead, or use `set(signals.keys())` |
+| `ExtractionRecord` has 5 optional fields (was 2) | Tests using `record.quote` etc. need to know new fields | Backwards-compat: old records load with `None` defaults |
+
+All **v1.2 CLI commands** still work unchanged. These are **test-level** changes
+for code that reads internal structures.
+
+---
+
+## 10. Benchmark
+
+### 10.1 `pytest -m slow` reports `Ollama not available`
 
 This is **expected** if Ollama isn't running or the model isn't loaded. Tests are skipped (skipif).
 
@@ -511,7 +593,7 @@ ollama pull qwen2.5:7b
 pytest -m slow
 ```
 
-### 9.2 Benchmark drops below 90%
+### 10.2 Benchmark drops below 90%
 
 **Possible causes:**
 - Smaller model (e.g. 3B) → use 7B
@@ -523,7 +605,7 @@ pytest -m slow
 
 ---
 
-## 10. What if nothing helps
+## 11. What if nothing helps
 
 1. **Clean everything and start over:**
    ```powershell
