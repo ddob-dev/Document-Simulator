@@ -1,4 +1,4 @@
-"""Excel export: two sheets per doc_type via openpyxl."""
+"""Excel export: sheets per doc_type via openpyxl (v1.3 – 5 types)."""
 
 from __future__ import annotations
 
@@ -14,20 +14,27 @@ from ._common import (
     CONTRACT_HEADER_FIELDS,
     CONTRACT_HEADER_LABELS,
     CONTRACT_ITEM_FIELDS,
+    CREDIT_NOTE_HEADER_FIELDS,
+    CREDIT_NOTE_HEADER_LABELS,
+    CREDIT_NOTE_ITEM_FIELDS,
     HEADER_FIELDS,
     HEADER_LABELS,
     LINE_FIELDS,
+    QUOTE_HEADER_FIELDS,
+    QUOTE_HEADER_LABELS,
+    QUOTE_ITEM_FIELDS,
+    RECEIPT_HEADER_FIELDS,
+    RECEIPT_HEADER_LABELS,
     build_contract_header_row,
     build_contract_item_rows,
+    build_credit_note_header_row,
+    build_credit_note_item_rows,
     build_header_row,
     build_line_rows,
+    build_quote_header_row,
+    build_quote_item_rows,
+    build_receipt_header_row,
 )
-
-# Sheet names (per doc_type)
-SHEET_HEADERS = "Invoices"
-SHEET_LINES = "Line Items"
-SHEET_CONTRACTS = "Contracts"
-SHEET_CONTRACT_ITEMS = "Contract Items"
 
 HEADER_MIN_WIDTH = 10
 MAX_WIDTH = 50
@@ -42,7 +49,82 @@ FMT_DATE = "DD.MM.YYYY"
 FMT_DATETIME = "YYYY-MM-DD HH:MM:SS"
 FMT_PERCENT = "0.00"
 
-_VALID_DOC_TYPES = ("invoice", "contract")
+
+# ---------------------------------------------------------------- config (v1.3)
+
+# Per-doc_type sheet configuration.
+# - header_sheet: name of the main sheet (or single sheet for receipt)
+# - items_sheet:  name of the items sheet, or None (receipt has no items)
+# - header_fields: list of (key, label) tuples – used for number format
+# - header_builder: function(record) -> list[row cells]
+# - item_fields: list of column names for items sheet (None for receipt)
+# - item_builder: function(record) -> list[list[item cells]] (None for receipt)
+# - payload_key: which key in the record dict contains the payload
+# - date_fields / amount_fields: for number formatting
+_EXCEL_CONFIG: dict[str, dict] = {
+    "invoice": {
+        "header_sheet": "Invoices",
+        "items_sheet": "Line Items",
+        "header_fields": HEADER_FIELDS,
+        "header_labels": HEADER_LABELS,
+        "header_builder": build_header_row,
+        "item_fields": LINE_FIELDS,
+        "item_builder": build_line_rows,
+        "payload_key": "invoice",
+        "date_fields": ("invoice_date", "due_date"),
+        "amount_fields": ("amount_net", "amount_vat", "amount_gross", "vat_rate"),
+    },
+    "contract": {
+        "header_sheet": "Contracts",
+        "items_sheet": "Contract Items",
+        "header_fields": CONTRACT_HEADER_FIELDS,
+        "header_labels": CONTRACT_HEADER_LABELS,
+        "header_builder": build_contract_header_row,
+        "item_fields": CONTRACT_ITEM_FIELDS,
+        "item_builder": build_contract_item_rows,
+        "payload_key": "contract",
+        "date_fields": ("contract_date", "effective_date", "end_date"),
+        "amount_fields": ("contract_value",),
+    },
+    "quote": {
+        "header_sheet": "Quotes",
+        "items_sheet": "Quote Items",
+        "header_fields": QUOTE_HEADER_FIELDS,
+        "header_labels": QUOTE_HEADER_LABELS,
+        "header_builder": build_quote_header_row,
+        "item_fields": QUOTE_ITEM_FIELDS,
+        "item_builder": build_quote_item_rows,
+        "payload_key": "quote",
+        "date_fields": ("quote_date", "valid_until"),
+        "amount_fields": ("amount_net", "amount_vat", "amount_gross", "vat_rate"),
+    },
+    "receipt": {
+        "header_sheet": "Receipts",
+        "items_sheet": None,  # single sheet
+        "header_fields": RECEIPT_HEADER_FIELDS,
+        "header_labels": RECEIPT_HEADER_LABELS,
+        "header_builder": build_receipt_header_row,
+        "item_fields": None,
+        "item_builder": None,
+        "payload_key": "receipt",
+        "date_fields": ("receipt_date",),
+        "amount_fields": ("amount",),
+    },
+    "credit_note": {
+        "header_sheet": "Credit Notes",
+        "items_sheet": "Credit Note Items",
+        "header_fields": CREDIT_NOTE_HEADER_FIELDS,
+        "header_labels": CREDIT_NOTE_HEADER_LABELS,
+        "header_builder": build_credit_note_header_row,
+        "item_fields": CREDIT_NOTE_ITEM_FIELDS,
+        "item_builder": build_credit_note_item_rows,
+        "payload_key": "credit_note",
+        "date_fields": ("credit_date",),
+        "amount_fields": ("amount_net", "amount_vat", "amount_gross", "vat_rate"),
+    },
+}
+
+_VALID_DOC_TYPES = tuple(_EXCEL_CONFIG.keys())
 
 
 # ---------------------------------------------------------------- helpers
@@ -65,31 +147,24 @@ def _auto_width(ws) -> None:
         ws.column_dimensions[get_column_letter(col_idx)].width = min(max_len + 2, MAX_WIDTH)
 
 
-def _apply_formats_for_invoice(ws_headers, header_row_count: int) -> None:
-    for col_idx, (_, field) in enumerate(HEADER_FIELDS, start=1):
+def _apply_header_formats(
+    ws_headers,
+    header_row_count: int,
+    header_fields: list[tuple[str, str]],
+    date_fields: tuple[str, ...],
+    amount_fields: tuple[str, ...],
+    int_fields: tuple[str, ...] = (),
+) -> None:
+    """Apply number/date formats to the header sheet columns."""
+    for col_idx, (_, field) in enumerate(header_fields, start=1):
         letter = get_column_letter(col_idx)
         for row_idx in range(2, header_row_count + 2):
             cell = ws_headers[f"{letter}{row_idx}"]
-            if field in ("amount_net", "amount_vat", "amount_gross", "vat_rate"):
+            if field in amount_fields:
                 cell.number_format = FMT_NUMBER
-            elif field in ("invoice_date", "due_date"):
-                cell.number_format = FMT_DATE
-            elif field == "processed_at":
-                cell.number_format = FMT_DATETIME
-            elif field == "confidence":
-                cell.number_format = FMT_PERCENT
-
-
-def _apply_formats_for_contract(ws_headers, header_row_count: int) -> None:
-    for col_idx, (_, field) in enumerate(CONTRACT_HEADER_FIELDS, start=1):
-        letter = get_column_letter(col_idx)
-        for row_idx in range(2, header_row_count + 2):
-            cell = ws_headers[f"{letter}{row_idx}"]
-            if field == "contract_value":
-                cell.number_format = FMT_NUMBER
-            elif field == "payment_terms":
+            elif field in int_fields:
                 cell.number_format = FMT_INT
-            elif field in ("contract_date", "effective_date", "end_date"):
+            elif field in date_fields:
                 cell.number_format = FMT_DATE
             elif field == "processed_at":
                 cell.number_format = FMT_DATETIME
@@ -105,80 +180,91 @@ def export_to_excel(
     output_path: Path,
     doc_type: str = "invoice",
 ) -> Path:
-    """Write records to an .xlsx file with two sheets.
+    """Write records to an .xlsx file with sheets matching the doc_type.
 
     Args:
-        records: Iterable of raw record dicts (each must contain
-            ``invoice`` or ``contract`` depending on ``doc_type``).
+        records: Iterable of raw record dicts.
         output_path: Destination ``.xlsx`` path (parent dirs created).
-        doc_type: "invoice" → sheets "Invoices" + "Line Items";
-            "contract" → sheets "Contracts" + "Contract Items".
+        doc_type: "invoice" | "contract" | "quote" | "receipt" | "credit_note".
+            Receipt produces a single sheet (no items); others produce two.
 
     Returns:
         The output path.
     """
-    if doc_type not in _VALID_DOC_TYPES:
+    if doc_type not in _EXCEL_CONFIG:
         raise ValueError(
-            f"Invalid doc_type: {doc_type!r}. Use invoice or contract."
+            f"Invalid doc_type: {doc_type!r}. Use one of: {_VALID_DOC_TYPES}."
         )
+
+    cfg = _EXCEL_CONFIG[doc_type]
+    payload_key = cfg["payload_key"]
+    header_builder = cfg["header_builder"]
+    items_sheet_name = cfg["items_sheet"]
+    item_fields = cfg["item_fields"]
+    item_builder = cfg["item_builder"]
 
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     wb = Workbook()
     ws_headers = wb.active
+    ws_headers.title = cfg["header_sheet"]
+    ws_headers.append(cfg["header_labels"])
 
-    if doc_type == "invoice":
-        ws_headers.title = SHEET_HEADERS
-        ws_headers.append(HEADER_LABELS)
-        ws_lines = wb.create_sheet(SHEET_LINES)
-        ws_lines.append(LINE_FIELDS)
-    else:
-        ws_headers.title = SHEET_CONTRACTS
-        ws_headers.append(CONTRACT_HEADER_LABELS)
-        ws_lines = wb.create_sheet(SHEET_CONTRACT_ITEMS)
-        ws_lines.append(CONTRACT_ITEM_FIELDS)
+    ws_lines = None
+    if items_sheet_name is not None:
+        ws_lines = wb.create_sheet(items_sheet_name)
+        ws_lines.append(item_fields)
 
     header_row_count = 0
     line_row_count = 0
 
     for record in records:
-        if doc_type == "invoice":
-            if not isinstance(record.get("invoice"), dict):
-                continue
-            ws_headers.append(build_header_row(record))
-            header_row_count += 1
-            for line_row in build_line_rows(record):
-                ws_lines.append(line_row)
-                line_row_count += 1
-        else:  # contract
-            if not isinstance(record.get("contract"), dict):
-                continue
-            ws_headers.append(build_contract_header_row(record))
-            header_row_count += 1
-            for item_row in build_contract_item_rows(record):
-                ws_lines.append(item_row)
+        if not isinstance(record.get(payload_key), dict):
+            continue
+        ws_headers.append(header_builder(record))
+        header_row_count += 1
+        if item_builder is not None:
+            for row in item_builder(record):
+                ws_lines.append(row)
                 line_row_count += 1
 
     _style_header(ws_headers)
-    _style_header(ws_lines)
     ws_headers.freeze_panes = "A2"
-    ws_lines.freeze_panes = "A2"
 
-    if doc_type == "invoice":
-        _apply_formats_for_invoice(ws_headers, header_row_count)
-        line_numeric_cols = {5, 6, 7}
-    else:
-        _apply_formats_for_contract(ws_headers, header_row_count)
-        line_numeric_cols = set()  # obligation is text, item_no is int (no format needed)
+    if ws_lines is not None:
+        _style_header(ws_lines)
+        ws_lines.freeze_panes = "A2"
 
-    if line_numeric_cols:
+    # Extra int format for contract's payment_terms
+    int_fields = ("payment_terms",) if doc_type == "contract" else ()
+    _apply_header_formats(
+        ws_headers, header_row_count,
+        cfg["header_fields"], cfg["date_fields"], cfg["amount_fields"],
+        int_fields=int_fields,
+    )
+
+    # Apply number format to numeric item columns (quantity, unit_price, total).
+    # Some item sheets don't have these columns (e.g. contract items only have
+    # doc_id, contract_number, item_no, obligation) – only format what exists.
+    numeric_item_names = {"quantity", "unit_price", "total"}
+    if (
+        ws_lines is not None
+        and line_row_count > 0
+        and item_fields is not None
+    ):
+        numeric_col_indices = [
+            idx
+            for idx, name in enumerate(item_fields, start=1)
+            if name in numeric_item_names
+        ]
         for row_idx in range(2, line_row_count + 2):
-            for col_idx in line_numeric_cols:
+            for col_idx in numeric_col_indices:
                 ws_lines.cell(row=row_idx, column=col_idx).number_format = FMT_NUMBER
 
     _auto_width(ws_headers)
-    _auto_width(ws_lines)
+    if ws_lines is not None:
+        _auto_width(ws_lines)
 
     wb.save(output_path)
     logger.info(
