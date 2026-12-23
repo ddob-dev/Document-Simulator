@@ -49,16 +49,26 @@ from invoicebot.simulator import generate
 from invoicebot.simulator.fonts import find_fonts
 from invoicebot.utils import (
     CONTRACT_CRITICAL_FIELDS,
+    CREDIT_NOTE_CRITICAL_FIELDS,
     CRITICAL_FIELDS,
+    QUOTE_CRITICAL_FIELDS,
+    RECEIPT_CRITICAL_FIELDS,
     aggregate_accuracy,
     compare_contract,
+    compare_credit_note,
     compare_invoice,
+    compare_quote,
+    compare_receipt,
     contract_critical_accuracy,
+    credit_note_critical_accuracy,
     critical_accuracy,
     doc_id_from_path,
     ensure_dir,
     overall_accuracy,
+    quote_critical_accuracy,
+    receipt_critical_accuracy,
 )
+
 from invoicebot.validators import (
     validate_contract,
     validate_credit_note,
@@ -103,6 +113,47 @@ _DOC_TYPE_LABELS = {
 }
 
 _ALL_DOC_TYPES = ("invoice", "contract", "quote", "receipt", "credit_note")
+
+# ---------------------------------------------------------------- benchmark helpers (v1.3)
+
+_COMPARE_FN_BY_TYPE = {
+    "invoice": compare_invoice,
+    "contract": compare_contract,
+    "quote": compare_quote,
+    "receipt": compare_receipt,
+    "credit_note": compare_credit_note,
+}
+
+_CRITICAL_FN_BY_TYPE = {
+    "invoice": critical_accuracy,
+    "contract": contract_critical_accuracy,
+    "quote": quote_critical_accuracy,
+    "receipt": receipt_critical_accuracy,
+    "credit_note": credit_note_critical_accuracy,
+}
+
+_CRITICAL_SET_BY_TYPE = {
+    "invoice": set(CRITICAL_FIELDS),
+    "contract": set(CONTRACT_CRITICAL_FIELDS),
+    "quote": set(QUOTE_CRITICAL_FIELDS),
+    "receipt": set(RECEIPT_CRITICAL_FIELDS),
+    "credit_note": set(CREDIT_NOTE_CRITICAL_FIELDS),
+}
+
+# PDF prefix → expected doc type (for benchmark validation)
+_PREFIX_TO_DOCTYPE = {
+    "RAC": "invoice",
+    "CON": "contract",
+    "QTE": "quote",
+    "RCP": "receipt",
+    "CRN": "credit_note",
+}
+
+
+def _expected_type_from_pdf(pdf: Path) -> str:
+    """Derive expected doc type from PDF filename prefix (RAC→invoice, etc.)."""
+    prefix = pdf.stem.split("-")[0]
+    return _PREFIX_TO_DOCTYPE.get(prefix, "invoice")
 
 
 app = typer.Typer(
@@ -1524,7 +1575,7 @@ def benchmark(
     verbose: bool = typer.Option(False, "--verbose", help="Show per-document failure details."),
     doc_type: str = typer.Option(
         "invoice", "--doc-type",
-        help="invoice | contract | mixed (mixed = alternate inv/con).",
+        help="invoice | contract | quote | receipt | credit_note | mixed.",
     ),
 ) -> None:
     """E2E benchmark: generate → process → compare against ground truth."""
@@ -1537,9 +1588,10 @@ def benchmark(
     if not (0.0 < threshold <= 1.0):
         console.print("[red]✗ --threshold must be in (0.0, 1.0][/red]")
         raise typer.Exit(code=2)
-    if doc_type not in ("invoice", "contract", "mixed"):
+    if doc_type not in (*_ALL_DOC_TYPES, "mixed"):
         console.print(
-            "[red]✗ --doc-type must be invoice, contract, or mixed[/red]"
+            f"[red]✗ --doc-type must be "
+            f"{', '.join(_ALL_DOC_TYPES)}, or mixed[/red]"
         )
         raise typer.Exit(code=2)
 
@@ -1619,48 +1671,25 @@ def benchmark(
                         text_result.text
                     )
                     # Compare classifier to actual ground-truth type
-                    gt_path = sim_dir / "ground_truth" / f"{pdf.stem}.json"
-                    if gt_path.exists():
-                        # Prefix tells the truth in this simulator
-                        expected_dt = (
-                            "contract" if pdf.stem.startswith("CON-")
-                            else "invoice"
-                        )
-                        classification_stats["total"] += 1
-                        if effective_doc_type == expected_dt:
-                            classification_stats["correct"] += 1
-                elif doc_type == "contract":
-                    effective_doc_type = "contract"
+                    expected_dt = _expected_type_from_pdf(pdf)
+                    classification_stats["total"] += 1
+                    if effective_doc_type == expected_dt:
+                        classification_stats["correct"] += 1
                 else:
-                    effective_doc_type = "invoice"
+                    effective_doc_type = doc_type
 
-                # --- call the appropriate extractor
-                if effective_doc_type == "invoice":
-                    llm_result = extract_invoice(
-                        text_result.text,
-                        base_url=cfg.ollama.base_url,
-                        model=cfg.ollama.model,
-                        temperature=cfg.ollama.temperature,
-                        num_ctx=cfg.ollama.num_ctx,
-                        timeout_s=cfg.ollama.timeout_s,
-                        prompt_path=cfg.ollama.prompt_path,
-                        fallback_prompt_path=cfg.ollama.fallback_prompt_path,
-                        min_text_chars=cfg.ollama.min_text_chars,
-                        llm=shared_llm,
-                    )
-                    predicted = llm_result.invoice.model_dump(mode="json")
-                else:
-                    llm_result = extract_contract(
-                        text_result.text,
-                        base_url=cfg.ollama.base_url,
-                        model=cfg.ollama.model,
-                        temperature=cfg.ollama.temperature,
-                        num_ctx=cfg.ollama.num_ctx,
-                        timeout_s=cfg.ollama.timeout_s,
-                        min_text_chars=cfg.ollama.min_text_chars,
-                        llm=shared_llm,
-                    )
-                    predicted = llm_result.contract.model_dump(mode="json")
+                # --- call the appropriate extractor (unified v1.3)
+                llm_result = extract_document(
+                    text_result.text, effective_doc_type,
+                    base_url=cfg.ollama.base_url,
+                    model=cfg.ollama.model,
+                    temperature=cfg.ollama.temperature,
+                    num_ctx=cfg.ollama.num_ctx,
+                    timeout_s=cfg.ollama.timeout_s,
+                    min_text_chars=cfg.ollama.min_text_chars,
+                    llm=shared_llm,
+                )
+                predicted = llm_result.document.model_dump(mode="json")
 
                 gt_path = sim_dir / "ground_truth" / f"{pdf.stem}.json"
                 if not gt_path.exists():
@@ -1702,30 +1731,24 @@ def benchmark(
 
     per_record: list[dict[str, float]] = []
     for r in results:
-        if r["doc_type"] == "invoice":
-            per_record.append(compare_invoice(r["predicted"], r["expected"]))
-        else:
-            per_record.append(compare_contract(r["predicted"], r["expected"]))
+        compare_fn = _COMPARE_FN_BY_TYPE[r["doc_type"]]
+        per_record.append(compare_fn(r["predicted"], r["expected"]))
 
     agg = aggregate_accuracy(per_record)
     overall = overall_accuracy(agg)
 
-    # Critical fields differ by doc type; use the right one
-    if doc_type == "contract":
-        critical = contract_critical_accuracy(agg)
-    elif doc_type == "invoice":
-        critical = critical_accuracy(agg)
-    else:  # mixed – combine both sets
-        inv_crit = critical_accuracy(agg)
-        con_crit = contract_critical_accuracy(agg)
-        # Only include keys that were actually measured
+    # Critical fields differ by doc type; use the right set(s)
+    if doc_type == "mixed":
+        measured_types = {r["doc_type"] for r in results}
         critical = {}
-        for k, v in inv_crit.items():
-            if k in agg:
-                critical[k] = v
-        for k, v in con_crit.items():
-            if k in agg:
-                critical[k] = v
+        for dt in measured_types:
+            fn = _CRITICAL_FN_BY_TYPE[dt]
+            for k, v in fn(agg).items():
+                if k in agg:
+                    critical[k] = v
+    else:
+        fn = _CRITICAL_FN_BY_TYPE[doc_type]
+        critical = fn(agg)
 
     worst_critical = min(critical.values()) if critical else 0.0
     passed = worst_critical >= threshold
@@ -1791,13 +1814,12 @@ def _print_benchmark(
     classifier_accuracy: float | None = None,
 ) -> None:
     # Which fields are "critical" for display
-    critical_fields_set: set[str] = (
-        set(CONTRACT_CRITICAL_FIELDS)
-        if doc_type == "contract"
-        else set(CRITICAL_FIELDS)
-        if doc_type == "invoice"
-        else set(CRITICAL_FIELDS) | set(CONTRACT_CRITICAL_FIELDS)
-    )
+    if doc_type == "mixed":
+        critical_fields_set: set[str] = set()
+        for s in _CRITICAL_SET_BY_TYPE.values():
+            critical_fields_set |= s
+    else:
+        critical_fields_set = _CRITICAL_SET_BY_TYPE.get(doc_type, set())
 
     # --- per-field accuracy table (worst first)
     t = Table(title=f"📊 Field-level accuracy ({len(results)} document(s))")
@@ -1853,10 +1875,8 @@ def _print_benchmark(
         vt.add_column("Duration", justify="right", style="dim")
         vt.add_column("Retries", justify="right", style="dim")
         for r in results:
-            if r["doc_type"] == "invoice":
-                fields = compare_invoice(r["predicted"], r["expected"])
-            else:
-                fields = compare_contract(r["predicted"], r["expected"])
+            compare_fn = _COMPARE_FN_BY_TYPE[r["doc_type"]]
+            fields = compare_fn(r["predicted"], r["expected"])
             acc = sum(fields.values()) / len(fields)
             color = (
                 "green" if acc >= threshold
