@@ -114,6 +114,14 @@ _DOC_TYPE_LABELS = {
 
 _ALL_DOC_TYPES = ("invoice", "contract", "quote", "receipt", "credit_note")
 
+_FILE_PREFIX_BY_TYPE = {
+    "invoice": "invoices",
+    "contract": "contracts",
+    "quote": "quotes",
+    "receipt": "receipts",
+    "credit_note": "credit_notes",
+}
+
 # ---------------------------------------------------------------- benchmark helpers (v1.3)
 
 _COMPARE_FN_BY_TYPE = {
@@ -1318,10 +1326,10 @@ def export(
     ),
     doc_type: str = typer.Option(
         "invoice", "--doc-type",
-        help="invoice | contract | all (v1.2+).",
+        help="invoice | contract | quote | receipt | credit_note | all",
     ),
 ) -> None:
-    """Export processed records to Excel, CSV, and/or Google Sheets."""
+    """Export processed records to Excel, CSV, and/or Google Sheets (v1.3 – 5 types)."""
     _bootstrap()
     cfg = get_config()
 
@@ -1333,14 +1341,13 @@ def export(
         )
         raise typer.Exit(code=2)
 
-    if doc_type not in ("invoice", "contract", "all"):
+    if doc_type not in (*_ALL_DOC_TYPES, "all"):
         console.print(
-            "[red]✗ --doc-type must be invoice, contract, or all[/red]\n"
-            "[dim]   (note: 'auto' is only supported for `process`)[/dim]"
+            f"[red]✗ --doc-type must be "
+            f"{', '.join(_ALL_DOC_TYPES)}, or all[/red]"
         )
         raise typer.Exit(code=2)
 
-    # Which formats to run
     if fmt == "both":
         formats = {"excel", "csv"}
     elif fmt == "all":
@@ -1348,9 +1355,8 @@ def export(
     else:
         formats = {fmt}
 
-    # Which doc types to export
     if doc_type == "all":
-        doc_types_to_export = ["invoice", "contract"]
+        doc_types_to_export = list(_ALL_DOC_TYPES)
     else:
         doc_types_to_export = [doc_type]
 
@@ -1391,7 +1397,7 @@ def export(
             if not records:
                 continue
 
-            default_prefix = "invoices" if dt == "invoice" else "contracts"
+            default_prefix = _FILE_PREFIX_BY_TYPE[dt]
             if doc_type == "all":
                 this_base = (
                     f"{name}_{default_prefix}" if name
@@ -1495,13 +1501,30 @@ def export(
             breakdown_lines.append(
                 f"{len(records)} invoice(s), {items} line item(s)"
             )
-        else:
+        elif dt == "contract":
             items = sum(
                 len(r.get("contract", {}).get("key_obligations") or [])
                 for r in records
             )
             breakdown_lines.append(
                 f"{len(records)} contract(s), {items} obligation(s)"
+            )
+        elif dt == "quote":
+            items = sum(
+                len(r.get("quote", {}).get("lines") or []) for r in records
+            )
+            breakdown_lines.append(
+                f"{len(records)} quote(s), {items} line item(s)"
+            )
+        elif dt == "receipt":
+            breakdown_lines.append(f"{len(records)} receipt(s)")
+        elif dt == "credit_note":
+            items = sum(
+                len(r.get("credit_note", {}).get("lines") or [])
+                for r in records
+            )
+            breakdown_lines.append(
+                f"{len(records)} credit note(s), {items} line item(s)"
             )
     if breakdown_lines:
         console.print("\n[dim]" + " · ".join(breakdown_lines) + "[/dim]")
@@ -1513,11 +1536,11 @@ def _load_exportable_records(
 ) -> list[dict]:
     """Load records matching the given doc_type.
 
-    - "invoice": records where `invoice` is a non-null dict
-    - "contract": records where `contract` is a non-null dict
-    - "all": records where either is a non-null dict
+    - "invoice" | "contract" | "quote" | "receipt" | "credit_note":
+        records where the corresponding key is a non-null dict
+    - "all": records where any of the 5 keys is a non-null dict
     """
-    if doc_type not in ("invoice", "contract", "all"):
+    if doc_type not in (*_ALL_DOC_TYPES, "all"):
         raise ValueError(f"Invalid doc_type: {doc_type!r}")
 
     records: list[dict] = []
@@ -1535,18 +1558,14 @@ def _load_exportable_records(
                 skipped_corrupt += 1
                 continue
 
-            has_invoice = isinstance(data.get("invoice"), dict)
-            has_contract = isinstance(data.get("contract"), dict)
-
-            if doc_type == "invoice" and not has_invoice:
-                skipped_no_doc += 1
-                continue
-            if doc_type == "contract" and not has_contract:
-                skipped_no_doc += 1
-                continue
-            if doc_type == "all" and not (has_invoice or has_contract):
-                skipped_no_doc += 1
-                continue
+            if doc_type == "all":
+                if not any(isinstance(data.get(k), dict) for k in _ALL_DOC_TYPES):
+                    skipped_no_doc += 1
+                    continue
+            else:
+                if not isinstance(data.get(doc_type), dict):
+                    skipped_no_doc += 1
+                    continue
 
             records.append(data)
 
@@ -1555,7 +1574,9 @@ def _load_exportable_records(
     )
 
     if skipped_no_doc:
-        logger.info("Skipped {} record(s) without matching doc_type", skipped_no_doc)
+        logger.info(
+            "Skipped {} record(s) without matching doc_type", skipped_no_doc
+        )
     if skipped_corrupt:
         logger.warning("Skipped {} corrupt record(s)", skipped_corrupt)
 
