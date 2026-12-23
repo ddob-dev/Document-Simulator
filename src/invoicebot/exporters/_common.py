@@ -284,3 +284,255 @@ def build_contract_item_rows(record: dict) -> list[list[Any]]:
             obligation if isinstance(obligation, str) else str(obligation),
         ])
     return rows
+
+
+
+# ====================================================================
+# Quote field definitions (v1.3)
+# ====================================================================
+
+QUOTE_HEADER_FIELDS: list[tuple[str, str]] = [
+    ("doc_id",           "doc_id"),
+    ("source_file",      "source_file"),
+    ("processed_at",     "processed_at"),
+    ("quote_number",     "quote_number"),
+    ("quote_date",       "quote_date"),
+    ("valid_until",      "valid_until"),
+    ("vendor_name",      "vendor_name"),
+    ("vendor_vat_id",    "vendor_vat_id"),
+    ("vendor_address",   "vendor_address"),
+    ("customer_name",    "customer_name"),
+    ("customer_vat_id",  "customer_vat_id"),
+    ("customer_address", "customer_address"),
+    ("amount_net",       "amount_net"),
+    ("amount_vat",       "amount_vat"),
+    ("amount_gross",     "amount_gross"),
+    ("vat_rate",         "vat_rate"),
+    ("currency",         "currency"),
+    ("lines_count",      "lines_count"),
+    ("terms",            "terms"),
+    ("confidence",       "confidence"),
+    ("needs_review",     "needs_review"),
+    ("warnings",         "warnings"),
+    ("model",            "model"),
+    ("prompt_version",   "prompt_version"),
+]
+
+QUOTE_HEADER_LABELS: list[str] = [label for _, label in QUOTE_HEADER_FIELDS]
+
+QUOTE_ITEM_FIELDS: list[str] = [
+    "doc_id", "quote_number", "line_no",
+    "description", "quantity", "unit_price", "total",
+]
+
+
+def build_quote_header_row(record: dict) -> list[Any]:
+    """Build one row for the Quotes sheet."""
+    quote = record.get("quote") or {}
+    validation = record.get("validation") or {}
+    llm = record.get("llm") or {}
+    doc_id = record.get("doc_id", "")
+
+    row: list[Any] = []
+    for _, field in QUOTE_HEADER_FIELDS:
+        if field == "doc_id":
+            row.append(doc_id)
+        elif field == "source_file":
+            row.append(basename(record.get("source_path")))
+        elif field == "processed_at":
+            row.append(to_datetime(record.get("extracted_at")))
+        elif field in ("quote_date", "valid_until"):
+            row.append(to_date(quote.get(field)))
+        elif field in ("amount_net", "amount_vat", "amount_gross", "vat_rate"):
+            row.append(to_float(quote.get(field)))
+        elif field == "lines_count":
+            row.append(len(quote.get("lines") or []))
+        elif field == "confidence":
+            row.append(to_float(validation.get("confidence")))
+        elif field == "needs_review":
+            row.append(bool(validation.get("needs_review", False)))
+        elif field == "warnings":
+            row.append(join_warnings(validation.get("warnings")))
+        elif field == "model":
+            row.append(llm.get("model", ""))
+        elif field == "prompt_version":
+            row.append(llm.get("prompt_version", ""))
+        else:
+            row.append(quote.get(field))
+    return row
+
+
+def build_quote_item_rows(record: dict) -> list[list[Any]]:
+    """Build 0..N rows for the Quote Items sheet."""
+    quote = record.get("quote") or {}
+    doc_id = record.get("doc_id", "")
+    quote_number = quote.get("quote_number", "")
+    rows: list[list[Any]] = []
+    for idx, line in enumerate(quote.get("lines") or [], start=1):
+        rows.append([
+            doc_id,
+            quote_number,
+            idx,
+            line.get("description", ""),
+            to_float(line.get("quantity")),
+            to_float(line.get("unit_price")),
+            to_float(line.get("total")),
+        ])
+    return rows
+
+
+# ====================================================================
+# Receipt field definitions (v1.3 – single sheet, no items)
+# ====================================================================
+
+RECEIPT_HEADER_FIELDS: list[tuple[str, str]] = [
+    ("doc_id",         "doc_id"),
+    ("source_file",    "source_file"),
+    ("processed_at",   "processed_at"),
+    ("receipt_number", "receipt_number"),
+    ("receipt_date",   "receipt_date"),
+    ("payer_name",     "payer_name"),
+    ("payee_name",     "payee_name"),
+    ("payee_vat_id",   "payee_vat_id"),
+    ("amount",         "amount"),
+    ("currency",       "currency"),
+    ("payment_method", "payment_method"),
+    ("reference",      "reference"),
+    ("confidence",     "confidence"),
+    ("needs_review",   "needs_review"),
+    ("warnings",       "warnings"),
+    ("model",          "model"),
+    ("prompt_version", "prompt_version"),
+]
+
+RECEIPT_HEADER_LABELS: list[str] = [label for _, label in RECEIPT_HEADER_FIELDS]
+
+
+def build_receipt_header_row(record: dict) -> list[Any]:
+    """Build one row for the Receipts sheet (single, no items)."""
+    receipt = record.get("receipt") or {}
+    validation = record.get("validation") or {}
+    llm = record.get("llm") or {}
+    doc_id = record.get("doc_id", "")
+
+    row: list[Any] = []
+    for _, field in RECEIPT_HEADER_FIELDS:
+        if field == "doc_id":
+            row.append(doc_id)
+        elif field == "source_file":
+            row.append(basename(record.get("source_path")))
+        elif field == "processed_at":
+            row.append(to_datetime(record.get("extracted_at")))
+        elif field == "receipt_date":
+            row.append(to_date(receipt.get(field)))
+        elif field == "amount":
+            row.append(to_float(receipt.get(field)))
+        elif field == "confidence":
+            row.append(to_float(validation.get("confidence")))
+        elif field == "needs_review":
+            row.append(bool(validation.get("needs_review", False)))
+        elif field == "warnings":
+            row.append(join_warnings(validation.get("warnings")))
+        elif field == "model":
+            row.append(llm.get("model", ""))
+        elif field == "prompt_version":
+            row.append(llm.get("prompt_version", ""))
+        else:
+            row.append(receipt.get(field))
+    return row
+
+
+# ====================================================================
+# Credit Note field definitions (v1.3)
+# ====================================================================
+
+CREDIT_NOTE_HEADER_FIELDS: list[tuple[str, str]] = [
+    ("doc_id",                  "doc_id"),
+    ("source_file",             "source_file"),
+    ("processed_at",            "processed_at"),
+    ("credit_number",           "credit_number"),
+    ("credit_date",             "credit_date"),
+    ("vendor_name",             "vendor_name"),
+    ("vendor_vat_id",           "vendor_vat_id"),
+    ("vendor_address",          "vendor_address"),
+    ("customer_name",           "customer_name"),
+    ("customer_vat_id",         "customer_vat_id"),
+    ("customer_address",        "customer_address"),
+    ("amount_net",              "amount_net"),
+    ("amount_vat",              "amount_vat"),
+    ("amount_gross",            "amount_gross"),
+    ("vat_rate",                "vat_rate"),
+    ("currency",                "currency"),
+    ("original_invoice_number", "original_invoice_number"),
+    ("reason",                  "reason"),
+    ("lines_count",             "lines_count"),
+    ("confidence",              "confidence"),
+    ("needs_review",            "needs_review"),
+    ("warnings",                "warnings"),
+    ("model",                   "model"),
+    ("prompt_version",          "prompt_version"),
+]
+
+CREDIT_NOTE_HEADER_LABELS: list[str] = [
+    label for _, label in CREDIT_NOTE_HEADER_FIELDS
+]
+
+CREDIT_NOTE_ITEM_FIELDS: list[str] = [
+    "doc_id", "credit_number", "line_no",
+    "description", "quantity", "unit_price", "total",
+]
+
+
+def build_credit_note_header_row(record: dict) -> list[Any]:
+    """Build one row for the Credit Notes sheet."""
+    cn = record.get("credit_note") or {}
+    validation = record.get("validation") or {}
+    llm = record.get("llm") or {}
+    doc_id = record.get("doc_id", "")
+
+    row: list[Any] = []
+    for _, field in CREDIT_NOTE_HEADER_FIELDS:
+        if field == "doc_id":
+            row.append(doc_id)
+        elif field == "source_file":
+            row.append(basename(record.get("source_path")))
+        elif field == "processed_at":
+            row.append(to_datetime(record.get("extracted_at")))
+        elif field == "credit_date":
+            row.append(to_date(cn.get(field)))
+        elif field in ("amount_net", "amount_vat", "amount_gross", "vat_rate"):
+            row.append(to_float(cn.get(field)))
+        elif field == "lines_count":
+            row.append(len(cn.get("lines") or []))
+        elif field == "confidence":
+            row.append(to_float(validation.get("confidence")))
+        elif field == "needs_review":
+            row.append(bool(validation.get("needs_review", False)))
+        elif field == "warnings":
+            row.append(join_warnings(validation.get("warnings")))
+        elif field == "model":
+            row.append(llm.get("model", ""))
+        elif field == "prompt_version":
+            row.append(llm.get("prompt_version", ""))
+        else:
+            row.append(cn.get(field))
+    return row
+
+
+def build_credit_note_item_rows(record: dict) -> list[list[Any]]:
+    """Build 0..N rows for the Credit Note Items sheet."""
+    cn = record.get("credit_note") or {}
+    doc_id = record.get("doc_id", "")
+    credit_number = cn.get("credit_number", "")
+    rows: list[list[Any]] = []
+    for idx, line in enumerate(cn.get("lines") or [], start=1):
+        rows.append([
+            doc_id,
+            credit_number,
+            idx,
+            line.get("description", ""),
+            to_float(line.get("quantity")),
+            to_float(line.get("unit_price")),
+            to_float(line.get("total")),
+        ])
+    return rows
