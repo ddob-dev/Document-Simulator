@@ -501,3 +501,248 @@ def test_export_default_doc_type_still_invoice(tmp_path: Path):
     export_to_excel([_record()], out)  # no doc_type
     wb = load_workbook(out)
     assert set(wb.sheetnames) == {"Invoices", "Line Items"}
+
+
+
+# ====================================================================
+# Quote export (v1.3)
+# ====================================================================
+
+
+def _quote_record(
+    doc_id: str = "qte111",
+    quote_number: str = "QTE-2025-0001",
+    *,
+    n_lines: int = 2,
+) -> dict:
+    lines = [
+        {"description": f"Service {i}", "quantity": "1",
+         "unit_price": "50.00", "total": "50.00"}
+        for i in range(1, n_lines + 1)
+    ]
+    net = f"{50.0 * n_lines:.2f}"
+    return {
+        "stage": "validated",
+        "doc_type": "quote",
+        "method": "digital",
+        "doc_id": doc_id,
+        "source_path": f"inbox/{quote_number}.pdf",
+        "extracted_at": "2025-03-15T10:30:00",
+        "invoice": None, "contract": None, "receipt": None, "credit_note": None,
+        "quote": {
+            "quote_number": quote_number,
+            "quote_date": "2025-03-15",
+            "valid_until": "2025-04-15",
+            "vendor_name": "ACME Ltd.",
+            "vendor_vat_id": "TI12345678",
+            "vendor_address": "Slovenska 1, 1000 Ljubljana",
+            "customer_name": "Customer Inc.",
+            "customer_vat_id": "TI87654321",
+            "customer_address": "Prešernova 5, 2000 Maribor",
+            "amount_net": net,
+            "amount_vat": "22.00",
+            "amount_gross": "122.00",
+            "vat_rate": "22.0",
+            "currency": "EUR",
+            "lines": lines,
+            "terms": "Payment within 30 days",
+        },
+        "llm": {"model": "qwen2.5:7b", "prompt_version": "quote_v1.0",
+                "temperature": 0.0, "retries": 0, "fallback_used": False,
+                "duration_ms": 1000, "raw_response": "{}"},
+        "validation": {"confidence": 1.0, "warnings": [],
+                       "needs_review": False, "critical_missing": []},
+    }
+
+
+def test_excel_quote_two_sheets(tmp_path: Path):
+    out = tmp_path / "quotes.xlsx"
+    export_to_excel([_quote_record()], out, doc_type="quote")
+    wb = load_workbook(out)
+    assert set(wb.sheetnames) == {"Quotes", "Quote Items"}
+    assert wb["Quotes"].max_row == 2  # header + 1
+    assert wb["Quote Items"].max_row == 3  # header + 2 lines
+
+
+def test_excel_quote_headers(tmp_path: Path):
+    out = tmp_path / "quotes.xlsx"
+    export_to_excel([_quote_record()], out, doc_type="quote")
+    wb = load_workbook(out)
+    headers = [c.value for c in wb["Quotes"][1]]
+    for expected in ("quote_number", "quote_date", "valid_until",
+                     "vendor_name", "customer_name",
+                     "amount_gross", "terms", "confidence"):
+        assert expected in headers
+
+
+def test_csv_quote(tmp_path: Path):
+    out = tmp_path / "quotes.csv"
+    export_to_csv([_quote_record()], out, doc_type="quote")
+    with out.open(encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f, delimiter=";"))
+    assert len(rows) == 1
+    assert rows[0]["quote_number"] == "QTE-2025-0001"
+    assert "lines_json" in rows[0]
+    assert "terms" in rows[0]
+
+
+# ====================================================================
+# Receipt export (v1.3 – single sheet, no items!)
+# ====================================================================
+
+
+def _receipt_record(
+    doc_id: str = "rcp111",
+    receipt_number: str = "RCP-2025-0001",
+) -> dict:
+    return {
+        "stage": "validated",
+        "doc_type": "receipt",
+        "method": "digital",
+        "doc_id": doc_id,
+        "source_path": f"inbox/{receipt_number}.pdf",
+        "extracted_at": "2025-03-15T10:30:00",
+        "invoice": None, "contract": None, "quote": None, "credit_note": None,
+        "receipt": {
+            "receipt_number": receipt_number,
+            "receipt_date": "2025-03-15",
+            "payer_name": "John Doe",
+            "payee_name": "ACME Ltd.",
+            "payee_vat_id": "TI12345678",
+            "amount": "122.00",
+            "currency": "EUR",
+            "payment_method": "card",
+            "reference": "RAC-2024-0042",
+        },
+        "llm": {"model": "qwen2.5:7b", "prompt_version": "receipt_v1.0",
+                "temperature": 0.0, "retries": 0, "fallback_used": False,
+                "duration_ms": 1000, "raw_response": "{}"},
+        "validation": {"confidence": 1.0, "warnings": [],
+                       "needs_review": False, "critical_missing": []},
+    }
+
+
+def test_excel_receipt_single_sheet(tmp_path: Path):
+    """Receipt has ONLY ONE sheet (no items)."""
+    out = tmp_path / "receipts.xlsx"
+    export_to_excel([_receipt_record()], out, doc_type="receipt")
+    wb = load_workbook(out)
+    assert wb.sheetnames == ["Receipts"]
+    assert wb["Receipts"].max_row == 2  # header + 1
+
+
+def test_excel_receipt_headers(tmp_path: Path):
+    out = tmp_path / "receipts.xlsx"
+    export_to_excel([_receipt_record()], out, doc_type="receipt")
+    wb = load_workbook(out)
+    headers = [c.value for c in wb["Receipts"][1]]
+    for expected in ("receipt_number", "receipt_date",
+                     "payer_name", "payee_name",
+                     "amount", "currency", "payment_method", "reference"):
+        assert expected in headers
+    # Must NOT contain line-related columns
+    assert "lines_count" not in headers
+    assert "lines_json" not in headers
+
+
+def test_csv_receipt(tmp_path: Path):
+    out = tmp_path / "receipts.csv"
+    export_to_csv([_receipt_record()], out, doc_type="receipt")
+    with out.open(encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f, delimiter=";"))
+    assert len(rows) == 1
+    assert rows[0]["receipt_number"] == "RCP-2025-0001"
+    assert "lines_json" not in rows[0]  # no lines for receipt
+
+
+# ====================================================================
+# Credit Note export (v1.3)
+# ====================================================================
+
+
+def _credit_note_record(
+    doc_id: str = "cn111",
+    credit_number: str = "CRN-2025-0001",
+    *,
+    n_lines: int = 2,
+) -> dict:
+    lines = [
+        {"description": f"Returned item {i}", "quantity": "1",
+         "unit_price": "50.00", "total": "50.00"}
+        for i in range(1, n_lines + 1)
+    ]
+    net = f"{50.0 * n_lines:.2f}"
+    return {
+        "stage": "validated",
+        "doc_type": "credit_note",
+        "method": "digital",
+        "doc_id": doc_id,
+        "source_path": f"inbox/{credit_number}.pdf",
+        "extracted_at": "2025-03-15T10:30:00",
+        "invoice": None, "contract": None, "quote": None, "receipt": None,
+        "credit_note": {
+            "credit_number": credit_number,
+            "credit_date": "2025-03-15",
+            "vendor_name": "ACME Ltd.",
+            "vendor_vat_id": "TI12345678",
+            "vendor_address": "Slovenska 1, 1000 Ljubljana",
+            "customer_name": "Customer Inc.",
+            "customer_vat_id": "TI87654321",
+            "customer_address": "Prešernova 5, 2000 Maribor",
+            "amount_net": net,
+            "amount_vat": "22.00",
+            "amount_gross": "122.00",
+            "vat_rate": "22.0",
+            "currency": "EUR",
+            "original_invoice_number": "RAC-2024-0042",
+            "reason": "return",
+            "lines": lines,
+        },
+        "llm": {"model": "qwen2.5:7b", "prompt_version": "credit_note_v1.0",
+                "temperature": 0.0, "retries": 0, "fallback_used": False,
+                "duration_ms": 1000, "raw_response": "{}"},
+        "validation": {"confidence": 1.0, "warnings": [],
+                       "needs_review": False, "critical_missing": []},
+    }
+
+
+def test_excel_credit_note_two_sheets(tmp_path: Path):
+    out = tmp_path / "credit_notes.xlsx"
+    export_to_excel([_credit_note_record()], out, doc_type="credit_note")
+    wb = load_workbook(out)
+    assert set(wb.sheetnames) == {"Credit Notes", "Credit Note Items"}
+    assert wb["Credit Notes"].max_row == 2
+    assert wb["Credit Note Items"].max_row == 3
+
+
+def test_excel_credit_note_headers(tmp_path: Path):
+    out = tmp_path / "credit_notes.xlsx"
+    export_to_excel([_credit_note_record()], out, doc_type="credit_note")
+    wb = load_workbook(out)
+    headers = [c.value for c in wb["Credit Notes"][1]]
+    for expected in ("credit_number", "credit_date", "original_invoice_number",
+                     "reason", "amount_gross", "vat_rate"):
+        assert expected in headers
+
+
+def test_csv_credit_note(tmp_path: Path):
+    out = tmp_path / "credit_notes.csv"
+    export_to_csv([_credit_note_record()], out, doc_type="credit_note")
+    with out.open(encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f, delimiter=";"))
+    assert len(rows) == 1
+    assert rows[0]["credit_number"] == "CRN-2025-0001"
+    assert rows[0]["reason"] == "return"
+    assert "lines_json" in rows[0]
+
+
+def test_invalid_doc_type_raises_excel(tmp_path: Path):
+    out = tmp_path / "bad.xlsx"
+    with pytest.raises(ValueError, match="Invalid doc_type"):
+        export_to_excel([], out, doc_type="bogus")
+
+
+def test_invalid_doc_type_raises_csv(tmp_path: Path):
+    out = tmp_path / "bad.csv"
+    with pytest.raises(ValueError, match="Invalid doc_type"):
+        export_to_csv([], out, doc_type="bogus")
