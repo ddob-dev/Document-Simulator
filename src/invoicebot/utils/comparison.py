@@ -288,3 +288,223 @@ def contract_critical_accuracy(
 ) -> dict[str, float]:
     """Subset of aggregated accuracies for contract critical fields."""
     return {f: aggregated.get(f, 0.0) for f in CONTRACT_CRITICAL_FIELDS}
+
+
+
+# ====================================================================
+# Quote comparison (v1.3)
+# ====================================================================
+
+QUOTE_STRING_FIELDS: tuple[str, ...] = (
+    "quote_number",
+    "quote_date",
+    "valid_until",
+    "vendor_name",
+    "vendor_vat_id",
+    "vendor_address",
+    "customer_name",
+    "customer_vat_id",
+    "customer_address",
+    "currency",
+    "terms",
+)
+
+QUOTE_AMOUNT_FIELDS: tuple[str, ...] = (
+    "amount_net", "amount_vat", "amount_gross", "vat_rate",
+)
+
+QUOTE_CRITICAL_FIELDS: tuple[str, ...] = (
+    "quote_number",
+    "quote_date",
+    "vendor_name",
+    "customer_name",
+    "amount_gross",
+)
+
+
+def compare_quote(
+    predicted: dict,
+    expected: dict,
+    *,
+    amount_tolerance: Decimal = AMOUNT_TOLERANCE,
+) -> dict[str, float]:
+    """Compare one predicted quote to its ground truth."""
+    results: dict[str, float] = {}
+
+    for field in QUOTE_STRING_FIELDS:
+        results[field] = 1.0 if _strings_equal(
+            predicted.get(field), expected.get(field)
+        ) else 0.0
+
+    for field in QUOTE_AMOUNT_FIELDS:
+        results[field] = 1.0 if _amounts_equal(
+            predicted.get(field), expected.get(field), amount_tolerance
+        ) else 0.0
+
+    # --- lines
+    plines = predicted.get("lines") or []
+    elines = expected.get("lines") or []
+    results["lines_count"] = 1.0 if len(plines) == len(elines) else 0.0
+
+    if elines:
+        n = len(elines)
+        desc_matches = 0
+        total_matches = 0
+        for i in range(min(len(plines), n)):
+            pl, el = plines[i], elines[i]
+            if _strings_equal(pl.get("description"), el.get("description")):
+                desc_matches += 1
+            if _amounts_equal(pl.get("total"), el.get("total"), amount_tolerance):
+                total_matches += 1
+        results["line_description"] = desc_matches / n
+        results["line_total"] = total_matches / n
+    else:
+        results["line_description"] = 1.0
+        results["line_total"] = 1.0
+
+    return results
+
+
+def quote_critical_accuracy(
+    aggregated: dict[str, float],
+) -> dict[str, float]:
+    """Subset of aggregated accuracies for quote critical fields."""
+    return {f: aggregated.get(f, 0.0) for f in QUOTE_CRITICAL_FIELDS}
+
+
+# ====================================================================
+# Receipt comparison (v1.3)
+# ====================================================================
+
+RECEIPT_STRING_FIELDS: tuple[str, ...] = (
+    "receipt_number",
+    "receipt_date",
+    "payer_name",
+    "payee_name",
+    "payee_vat_id",
+    "currency",
+    "payment_method",
+    "reference",
+)
+
+RECEIPT_AMOUNT_FIELDS: tuple[str, ...] = ("amount",)
+
+RECEIPT_CRITICAL_FIELDS: tuple[str, ...] = (
+    "receipt_date",
+    "payer_name",
+    "payee_name",
+    "amount",
+)
+
+
+def compare_receipt(
+    predicted: dict,
+    expected: dict,
+    *,
+    amount_tolerance: Decimal = AMOUNT_TOLERANCE,
+) -> dict[str, float]:
+    """Compare one predicted receipt to its ground truth.
+
+    Receipts have no line items – no lines_count / line_description fields.
+    """
+    results: dict[str, float] = {}
+
+    for field in RECEIPT_STRING_FIELDS:
+        results[field] = 1.0 if _strings_equal(
+            predicted.get(field), expected.get(field)
+        ) else 0.0
+
+    for field in RECEIPT_AMOUNT_FIELDS:
+        results[field] = 1.0 if _amounts_equal(
+            predicted.get(field), expected.get(field), amount_tolerance
+        ) else 0.0
+
+    return results
+
+
+def receipt_critical_accuracy(
+    aggregated: dict[str, float],
+) -> dict[str, float]:
+    """Subset of aggregated accuracies for receipt critical fields."""
+    return {f: aggregated.get(f, 0.0) for f in RECEIPT_CRITICAL_FIELDS}
+
+
+# ====================================================================
+# Credit Note comparison (v1.3)
+# ====================================================================
+
+CREDIT_NOTE_STRING_FIELDS: tuple[str, ...] = (
+    "credit_number",
+    "credit_date",
+    "vendor_name",
+    "vendor_vat_id",
+    "vendor_address",
+    "customer_name",
+    "customer_vat_id",
+    "customer_address",
+    "currency",
+    "original_invoice_number",
+    "reason",
+)
+
+CREDIT_NOTE_AMOUNT_FIELDS: tuple[str, ...] = (
+    "amount_net", "amount_vat", "amount_gross", "vat_rate",
+)
+
+CREDIT_NOTE_CRITICAL_FIELDS: tuple[str, ...] = (
+    "credit_number",
+    "credit_date",
+    "vendor_name",
+    "customer_name",
+    "amount_gross",
+)
+
+
+def compare_credit_note(
+    predicted: dict,
+    expected: dict,
+    *,
+    amount_tolerance: Decimal = AMOUNT_TOLERANCE,
+) -> dict[str, float]:
+    """Compare one predicted credit note to its ground truth."""
+    results: dict[str, float] = {}
+
+    for field in CREDIT_NOTE_STRING_FIELDS:
+        results[field] = 1.0 if _strings_equal(
+            predicted.get(field), expected.get(field)
+        ) else 0.0
+
+    for field in CREDIT_NOTE_AMOUNT_FIELDS:
+        results[field] = 1.0 if _amounts_equal(
+            predicted.get(field), expected.get(field), amount_tolerance
+        ) else 0.0
+
+    # --- lines
+    plines = predicted.get("lines") or []
+    elines = expected.get("lines") or []
+    results["lines_count"] = 1.0 if len(plines) == len(elines) else 0.0
+
+    if elines:
+        n = len(elines)
+        desc_matches = 0
+        total_matches = 0
+        for i in range(min(len(plines), n)):
+            pl, el = plines[i], elines[i]
+            if _strings_equal(pl.get("description"), el.get("description")):
+                desc_matches += 1
+            if _amounts_equal(pl.get("total"), el.get("total"), amount_tolerance):
+                total_matches += 1
+        results["line_description"] = desc_matches / n
+        results["line_total"] = total_matches / n
+    else:
+        results["line_description"] = 1.0
+        results["line_total"] = 1.0
+
+    return results
+
+
+def credit_note_critical_accuracy(
+    aggregated: dict[str, float],
+) -> dict[str, float]:
+    """Subset of aggregated accuracies for credit note critical fields."""
+    return {f: aggregated.get(f, 0.0) for f in CREDIT_NOTE_CRITICAL_FIELDS}
