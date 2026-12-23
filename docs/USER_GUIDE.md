@@ -1,4 +1,4 @@
-# User Guide – Smart Document Simulator v1.2
+# User Guide – Smart Document Simulator v1.3
 
 For **accountants and administrators**. No technical knowledge required.
 
@@ -166,6 +166,105 @@ Low-confidence contracts land in `review/` with a PDF copy, just like invoices:
 .\run.ps1 review approve <doc_id>
 .\run.ps1 review reject <doc_id> -r "wrong amount"
 ```
+
+---
+
+## Quotes (v1.3)
+
+SmartDoc can extract quotes (quotations, proposals). Very similar to invoices
+with a `valid_until` date and `terms` field.
+
+```powershell
+# Auto-detect works – drop quotes in inbox and run process
+.\run.ps1 process inbox
+
+# Or explicit
+.\run.ps1 process inbox --doc-type quote
+
+# Export quotes to Excel
+.\run.ps1 export --doc-type quote
+```
+
+**What's extracted:**
+- `quote_number`, `quote_date`, `valid_until` (date the offer expires)
+- Vendor + customer details (name, VAT ID, address)
+- Amounts (net, VAT, gross, VAT rate, currency)
+- Line items
+- `terms` (payment terms / offer conditions)
+
+---
+
+## Receipts (v1.3)
+
+Receipts are simple **proofs of payment** – no line items, minimal fields.
+The **`receipt_number` is mandatory** (legally required on real receipts).
+
+```powershell
+.\run.ps1 process inbox --doc-type receipt
+.\run.ps1 export --doc-type receipt
+```
+
+**What's extracted:**
+- `receipt_number`, `receipt_date` (both required)
+- `payer_name` (person who paid), `payee_name` (person/company who received)
+- `amount`, `currency`
+- `payment_method` (cash, card, bank_transfer, cheque, other)
+- `reference` (invoice number being paid, if any)
+
+**Export format:** receipt produces **only ONE Excel sheet** (`Receipts`) and
+**only ONE Google Sheets tab** – no items sheet, because receipts have no line items.
+
+---
+
+## Credit Notes (v1.3)
+
+Credit notes are corrections/reversals of invoices. They reference the original
+invoice and give a reason.
+
+```powershell
+.\run.ps1 process inbox --doc-type credit_note
+.\run.ps1 export --doc-type credit_note
+```
+
+**What's extracted:**
+- `credit_number`, `credit_date`
+- Vendor + customer details
+- Amounts (net, VAT, gross, **VAT rate**, currency)
+- `original_invoice_number` (the invoice being corrected)
+- `reason` (return, discount, correction, other)
+- Line items
+
+**Export format:** `Credit Notes` + `Credit Note Items` sheets (same structure as invoices).
+
+---
+
+## Multi-class auto-detection (v1.3)
+
+Since v1.3, SmartDoc auto-detects all **5 document types**:
+
+```
+invoice → contract → quote → receipt → credit_note
+```
+
+**Tie-break priority** (when signals are equal): invoice > contract > quote > receipt > credit_note.
+
+**When auto-detection fails** (e.g. Slovenian-language quotes without English
+keywords), use explicit `--doc-type`:
+
+```powershell
+.\run.ps1 process inbox --doc-type quote
+```
+
+**Debug signals** – each processed record contains `doc_type_signals`:
+
+```powershell
+$first = Get-ChildItem processed\*.json | Select-Object -First 1
+$data = Get-Content $first.FullName -Raw | ConvertFrom-Json
+$data.doc_type_signals
+# → { invoice_signals: 1, contract_signals: 0, quote_signals: 5, ... }
+```
+
+The type with the highest count wins.
 
 ---
 
