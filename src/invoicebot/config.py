@@ -78,7 +78,7 @@ class IMAPConfig(BaseModel):
     )
     mark_as_read: bool = True
 
-# new class for GSHEET (invoice and contract)
+# new class for GSHEET (invoice, contract, quote, receipt, credit note)
 class GSheetsConfig(BaseModel):
     credentials_path: Path = Path("config/gsheets_service_account.json")
     spreadsheet_id: str = ""
@@ -86,6 +86,11 @@ class GSheetsConfig(BaseModel):
     worksheet_lines: str = "Line Items"
     worksheet_contracts: str = "Contracts"
     worksheet_contract_items: str = "Contract Items"
+    worksheet_quotes: str = "Quotes"
+    worksheet_quote_items: str = "Quote Items"
+    worksheet_receipts: str = "Receipts"
+    worksheet_credit_notes: str = "Credit Notes"
+    worksheet_credit_note_items: str = "Credit Note Items"
 # ------------------------------------------------------------------ root config
 
 
