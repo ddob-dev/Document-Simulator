@@ -160,3 +160,86 @@ def test_extraction_record_rejects_unknown_doc_type():
     }
     with pytest.raises(ValidationError):
         ExtractionRecord(**payload)
+
+
+
+# ====================================================================
+# v1.4 – ExtractionRecord extension (8 types)
+# ====================================================================
+
+
+def test_extraction_record_v1_3_record_still_loads():
+    """v1.3 record without new fields defaults them to None."""
+    payload = {
+        "doc_id": "abc123",
+        "source_path": "inbox/x.pdf",
+        "processed_at": datetime(2025, 3, 15, 10, 0),
+        "doc_type": "invoice",
+        "text_method": "digital",
+        "text_length": 500,
+        "model": "qwen2.5:7b",
+        "prompt_version": "v1.0",
+        "invoice": _invoice_dict(),
+        "confidence": 0.92,
+    }
+    rec = ExtractionRecord(**payload)
+    assert rec.purchase_order is None
+    assert rec.delivery_note is None
+    assert rec.proforma_invoice is None
+
+
+def test_extraction_record_accepts_8_doc_types():
+    """DocType Literal accepts all 8 types."""
+    for dt in (
+        "invoice", "contract", "quote", "receipt", "credit_note",
+        "purchase_order", "delivery_note", "proforma_invoice",
+    ):
+        payload = {
+            "doc_id": "abc123",
+            "source_path": "inbox/x.pdf",
+            "processed_at": datetime(2025, 3, 15, 10, 0),
+            "doc_type": dt,
+            "text_method": "digital",
+            "text_length": 500,
+            "model": "qwen2.5:7b",
+            "prompt_version": "v1.0",
+            "confidence": 0.92,
+        }
+        rec = ExtractionRecord(**payload)
+        assert rec.doc_type == dt
+
+
+def test_extraction_record_rejects_unknown_doc_type():
+    """DocType Literal rejects unknown types."""
+    payload = {
+        "doc_id": "abc123",
+        "source_path": "inbox/x.pdf",
+        "processed_at": datetime(2025, 3, 15, 10, 0),
+        "doc_type": "custom_type_not_in_literal",
+        "text_method": "digital",
+        "text_length": 500,
+        "model": "qwen2.5:7b",
+        "prompt_version": "v1.0",
+        "confidence": 0.92,
+    }
+    with pytest.raises(ValidationError):
+        ExtractionRecord(**payload)
+
+
+def test_extraction_record_new_v1_4_fields_optional():
+    """New v1.4 fields all default to None."""
+    payload = {
+        "doc_id": "abc123",
+        "source_path": "inbox/x.pdf",
+        "processed_at": datetime(2025, 3, 15, 10, 0),
+        "text_method": "digital",
+        "text_length": 500,
+        "model": "qwen2.5:7b",
+        "prompt_version": "v1.0",
+        "invoice": _invoice_dict(),
+        "confidence": 0.92,
+    }
+    rec = ExtractionRecord(**payload)
+    assert rec.purchase_order is None
+    assert rec.delivery_note is None
+    assert rec.proforma_invoice is None
