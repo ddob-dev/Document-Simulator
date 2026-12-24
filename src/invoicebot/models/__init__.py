@@ -2,7 +2,10 @@
 
 from .contract import Contract
 from .credit_note import CreditLine, CreditNote
+from .delivery_note import DeliveryNote, DNLine
 from .invoice import Invoice, InvoiceLine
+from .proforma_invoice import PFLine, ProformaInvoice
+from .purchase_order import POLine, PurchaseOrder
 from .quote import Quote, QuoteLine
 from .receipt import Receipt
 from .record import DocType, ExtractionRecord
@@ -21,6 +24,15 @@ __all__ = [
     # Credit Note
     "CreditNote",
     "CreditLine",
+    # Purchase Order (v1.4)
+    "PurchaseOrder",
+    "POLine",
+    # Delivery Note (v1.4)
+    "DeliveryNote",
+    "DNLine",
+    # Pro-forma Invoice (v1.4)
+    "ProformaInvoice",
+    "PFLine",
     # Record
     "ExtractionRecord",
     "DocType",
