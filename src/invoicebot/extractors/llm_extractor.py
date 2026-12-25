@@ -118,6 +118,21 @@ _SYSTEM_PROMPT_CREDIT_NOTE = (
     "Always return ONLY a valid JSON object, without extra text."
 )
 
+_SYSTEM_PROMPT_PURCHASE_ORDER = (
+    "You are a precise purchase order data extraction assistant. "
+    "Always return ONLY a valid JSON object, without extra text."
+)
+
+_SYSTEM_PROMPT_DELIVERY_NOTE = (
+    "You are a precise delivery note data extraction assistant. "
+    "Always return ONLY a valid JSON object, without extra text."
+)
+
+_SYSTEM_PROMPT_PROFORMA_INVOICE = (
+    "You are a precise pro-forma invoice data extraction assistant. "
+    "Always return ONLY a valid JSON object, without extra text."
+)
+
 # Backwards compat – default used by legacy callers
 _SYSTEM_PROMPT = _SYSTEM_PROMPT_INVOICE
 
@@ -193,7 +208,9 @@ def _render_prompt(template: str, text: str) -> str:
 
     Supports all per-type placeholders plus a generic ``{text}``:
         {invoice_text}, {contract_text}, {quote_text},
-        {receipt_text}, {credit_note_text}, {text}
+        {receipt_text}, {credit_note_text},
+        {purchase_order_text}, {delivery_note_text},
+        {proforma_invoice_text}, {text}
     """
     for placeholder in (
         "{invoice_text}",
@@ -201,6 +218,9 @@ def _render_prompt(template: str, text: str) -> str:
         "{quote_text}",
         "{receipt_text}",
         "{credit_note_text}",
+        "{purchase_order_text}",
+        "{delivery_note_text}",
+        "{proforma_invoice_text}",
         "{text}",
     ):
         template = template.replace(placeholder, text)
