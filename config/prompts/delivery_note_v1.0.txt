@@ -1,0 +1,38 @@
+Extract delivery note data from the text below and return ONLY a valid JSON object.
+
+RULES:
+1. Return JSON with the exact keys shown in the schema. No extra fields.
+2. If a field cannot be found, use null (never invent values).
+3. Convert dates to ISO format YYYY-MM-DD (e.g. "15. 3. 2025" → "2025-03-15").
+4. dn_number is typically formatted like "DN-YYYY-NNNN" – extract verbatim.
+5. vendor_name = company that SHIPS the goods (delivers).
+6. customer_name = company that RECEIVES the goods.
+7. reference = the PO or invoice number this delivery is for (if any).
+8. lines: each line has ONLY description, quantity, unit (e.g. "pcs", "kg", "box").
+   ⚠ NO PRICES – do not include prices, amounts, or totals in lines.
+9. notes = shipping notes / handling instructions (verbatim).
+
+SCHEMA:
+{
+  "dn_number": "string",
+  "dn_date": "YYYY-MM-DD",
+  "delivery_date": "YYYY-MM-DD or null",
+  "vendor_name": "string",
+  "vendor_vat_id": "string or null",
+  "vendor_address": "string or null",
+  "customer_name": "string",
+  "customer_vat_id": "string or null",
+  "customer_address": "string or null",
+  "reference": "string or null",
+  "lines": [
+    {"description": "string", "quantity": 0, "unit": "string or null"}
+  ],
+  "notes": "string or null"
+}
+
+DELIVERY NOTE TEXT:
+---
+{delivery_note_text}
+---
+
+Return ONLY a JSON object, without markdown tags. JSON:

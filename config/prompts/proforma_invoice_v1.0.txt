@@ -1,0 +1,44 @@
+Extract pro-forma invoice data from the text below and return ONLY a valid JSON object.
+
+RULES:
+1. Return JSON with the exact keys shown in the schema. No extra fields.
+2. If a field cannot be found, use null (never invent values).
+3. Convert dates to ISO format YYYY-MM-DD (e.g. "15. 3. 2025" → "2025-03-15").
+4. Convert amounts to decimal numbers with a dot (e.g. "1.234,56" → 1234.56).
+5. VAT ID should include the country prefix (e.g. "TI12345678").
+6. proforma_number is typically formatted like "PF-YYYY-NNNN" – extract verbatim.
+7. valid_until = payment deadline / validity date of the pro-forma.
+8. payment_purpose = the payment reference/purpose text (verbatim).
+9. IBAN is the vendor's bank account for payment.
+
+SCHEMA:
+{
+  "proforma_number": "string",
+  "proforma_date": "YYYY-MM-DD",
+  "valid_until": "YYYY-MM-DD or null",
+  "vendor_name": "string",
+  "vendor_vat_id": "string or null",
+  "vendor_address": "string or null",
+  "vendor_iban": "string or null",
+  "customer_name": "string",
+  "customer_vat_id": "string or null",
+  "customer_address": "string or null",
+  "amount_net": 0.00,
+  "amount_vat": 0.00,
+  "amount_gross": 0.00,
+  "vat_rate": 0.0,
+  "currency": "EUR",
+  "lines": [
+    {"description": "string", "quantity": 0, "unit_price": 0.00, "total": 0.00}
+  ],
+  "reference": "string or null",
+  "payment_purpose": "string or null",
+  "notes": "string or null"
+}
+
+PRO-FORMA INVOICE TEXT:
+---
+{proforma_invoice_text}
+---
+
+Return ONLY a JSON object, without markdown tags. JSON:

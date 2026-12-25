@@ -1,0 +1,23 @@
+Extract pro-forma invoice data from the text below. Return ONLY valid JSON.
+
+Fields: proforma_number (required), proforma_date (YYYY-MM-DD, required),
+valid_until (YYYY-MM-DD or null), vendor_name (required), vendor_vat_id,
+vendor_address, vendor_iban, customer_name (required), customer_vat_id,
+customer_address, amount_net (number), amount_vat (number), amount_gross (number),
+vat_rate (number), currency (default EUR), lines (array of {description,
+quantity, unit_price, total}), reference, payment_purpose, notes (all strings
+or null).
+
+Rules:
+- Missing → null (except required fields – must be present in text)
+- Dates: ISO YYYY-MM-DD.
+- Amounts: decimal with dot.
+- valid_until = payment deadline.
+- payment_purpose = payment reference text (verbatim).
+
+TEXT:
+---
+{proforma_invoice_text}
+---
+
+JSON:

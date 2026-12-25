@@ -1,0 +1,20 @@
+Extract delivery note data from the text below. Return ONLY valid JSON.
+
+Fields: dn_number (required), dn_date (YYYY-MM-DD, required), delivery_date
+(YYYY-MM-DD or null), vendor_name (required, ships the goods), vendor_vat_id,
+vendor_address, customer_name (required, receives the goods), customer_vat_id,
+customer_address, reference (PO or invoice number), lines (array of
+{description, quantity, unit} – NO PRICES), notes (string or null).
+
+Rules:
+- Missing → null (except required fields – must be present in text)
+- Dates: ISO YYYY-MM-DD.
+- lines have ONLY description, quantity, unit – no prices, no amounts.
+- vendor_name = ships; customer_name = receives.
+
+TEXT:
+---
+{delivery_note_text}
+---
+
+JSON:

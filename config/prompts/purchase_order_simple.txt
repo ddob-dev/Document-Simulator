@@ -1,0 +1,21 @@
+Extract purchase order data from the text below. Return ONLY valid JSON.
+
+Fields: po_number (required), po_date (YYYY-MM-DD, required), delivery_date
+(YYYY-MM-DD or null), supplier_name (required, receives the PO), supplier_vat_id,
+supplier_address, buyer_name (required, issues the PO), buyer_vat_id,
+buyer_address, amount_net (number), amount_vat (number), amount_gross (number),
+vat_rate (number), currency (default EUR), lines (array of {description,
+quantity, unit_price, total}), terms (string or null), reference (string or null).
+
+Rules:
+- Missing → null (except required fields – must be present in text)
+- Dates: ISO YYYY-MM-DD.
+- Amounts: decimal with dot.
+- buyer_name = issues the PO; supplier_name = receives the PO.
+
+TEXT:
+---
+{purchase_order_text}
+---
+
+JSON:

@@ -1,0 +1,43 @@
+Extract purchase order data from the text below and return ONLY a valid JSON object.
+
+RULES:
+1. Return JSON with the exact keys shown in the schema. No extra fields.
+2. If a field cannot be found, use null (never invent values).
+3. Convert dates to ISO format YYYY-MM-DD (e.g. "15. 3. 2025" → "2025-03-15").
+4. Convert amounts to decimal numbers with a dot (e.g. "1.234,56" → 1234.56).
+5. VAT ID should include the country prefix (e.g. "TI12345678").
+6. po_number is typically formatted like "PO-YYYY-NNNN" – extract verbatim.
+7. buyer_name = company ISSUING the purchase order.
+8. supplier_name = company RECEIVING the purchase order (the vendor).
+9. delivery_date = requested delivery date (if specified).
+10. reference = internal reference number (if any).
+
+SCHEMA:
+{
+  "po_number": "string",
+  "po_date": "YYYY-MM-DD",
+  "delivery_date": "YYYY-MM-DD or null",
+  "supplier_name": "string",
+  "supplier_vat_id": "string or null",
+  "supplier_address": "string or null",
+  "buyer_name": "string",
+  "buyer_vat_id": "string or null",
+  "buyer_address": "string or null",
+  "amount_net": 0.00,
+  "amount_vat": 0.00,
+  "amount_gross": 0.00,
+  "vat_rate": 0.0,
+  "currency": "EUR",
+  "lines": [
+    {"description": "string", "quantity": 0, "unit_price": 0.00, "total": 0.00}
+  ],
+  "terms": "string or null",
+  "reference": "string or null"
+}
+
+PURCHASE ORDER TEXT:
+---
+{purchase_order_text}
+---
+
+Return ONLY a JSON object, without markdown tags. JSON:
