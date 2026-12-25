@@ -10,7 +10,7 @@ from invoicebot.extractors.llm_extractor import _render_prompt
 
 PROMPTS_DIR = Path("config/prompts")
 
-# All 10 prompt files (5 doc types × 2 variants)
+# All 16 prompt files (8 doc types × 2 variants)
 PROMPT_FILES = [
     "invoice_v1.0.txt",
     "invoice_simple.txt",
@@ -22,9 +22,18 @@ PROMPT_FILES = [
     "receipt_simple.txt",
     "credit_note_v1.0.txt",
     "credit_note_simple.txt",
+    "purchase_order_v1.0.txt",
+    "purchase_order_simple.txt",
+    "delivery_note_v1.0.txt",
+    "delivery_note_simple.txt",
+    "proforma_invoice_v1.0.txt",
+    "proforma_invoice_simple.txt",
 ]
 
-DOC_TYPES = ["invoice", "contract", "quote", "receipt", "credit_note"]
+DOC_TYPES = [
+    "invoice", "contract", "quote", "receipt", "credit_note",
+    "purchase_order", "delivery_note", "proforma_invoice",
+]
 
 
 # ---------------------------------------------------------------- all prompts exist
@@ -76,9 +85,12 @@ def test_simple_prompt_has_placeholder(doc_type: str):
 
 # ---------------------------------------------------------------- no baked-in example values
 
-# Exempt invoice from this check; only newer prompts (contract, quote,
-# receipt, credit_note) must be clean of copyable examples.
-_COPYABLE_CHECK_DOC_TYPES = ["contract", "quote", "receipt", "credit_note"]
+# Exempt invoice from this check; all other prompts must be clean of
+# copyable examples.
+_COPYABLE_CHECK_DOC_TYPES = [
+    "contract", "quote", "receipt", "credit_note",
+    "purchase_order", "delivery_note", "proforma_invoice",
+]
 
 
 @pytest.mark.parametrize("doc_type", _COPYABLE_CHECK_DOC_TYPES)
@@ -171,3 +183,102 @@ def test_credit_note_prompt_has_reason_and_original_invoice():
     assert "original_invoice_number" in content
     assert "reason" in content
     assert "vat_rate" in content
+
+
+
+# ---------------------------------------------------------------- v1.4 required-field markers
+
+
+def test_purchase_order_prompt_marks_critical_fields():
+    """PO prompt must mention the 5 critical fields."""
+    content = (PROMPTS_DIR / "purchase_order_v1.0.txt").read_text(encoding="utf-8")
+    for field in (
+        "po_number", "po_date", "supplier_name", "buyer_name", "amount_gross",
+    ):
+        assert field in content, f"PO prompt missing field: {field}"
+
+
+def test_purchase_order_prompt_marks_buyer_vs_supplier():
+    """PO prompt must clarify buyer vs supplier roles."""
+    content = (PROMPTS_DIR / "purchase_order_v1.0.txt").read_text(encoding="utf-8")
+    assert "buyer" in content.lower()
+    assert "supplier" in content.lower()
+    assert "ISSUING" in content or "issues" in content.lower()
+    assert "RECEIVING" in content or "receives" in content.lower()
+
+
+def test_delivery_note_prompt_has_no_prices():
+    """DN prompt must emphasize NO prices in lines."""
+    content = (PROMPTS_DIR / "delivery_note_v1.0.txt").read_text(encoding="utf-8")
+    # Must mention "no prices" or similar warning
+    assert "no prices" in content.lower() or "no price" in content.lower(), (
+        "delivery_note prompt must warn about no prices in lines"
+    )
+    # Must mention unit field
+    assert "unit" in content.lower()
+    # Must NOT contain unit_price or total in the schema
+    schema_section = content.split("SCHEMA:")[1].split("DELIVERY NOTE TEXT:")[0]
+    assert "unit_price" not in schema_section, (
+        "DN schema must not contain unit_price"
+    )
+    assert '"total"' not in schema_section, (
+        "DN schema must not contain 'total'"
+    )
+
+
+def test_delivery_note_prompt_marks_critical_fields():
+    """DN prompt must mention the 4 critical fields."""
+    content = (PROMPTS_DIR / "delivery_note_v1.0.txt").read_text(encoding="utf-8")
+    for field in ("dn_number", "dn_date", "vendor_name", "customer_name"):
+        assert field in content, f"DN prompt missing field: {field}"
+
+
+def test_proforma_invoice_prompt_marks_critical_fields():
+    """PF prompt must mention the 5 critical fields."""
+    content = (PROMPTS_DIR / "proforma_invoice_v1.0.txt").read_text(encoding="utf-8")
+    for field in (
+        "proforma_number", "proforma_date",
+        "vendor_name", "customer_name", "amount_gross",
+    ):
+        assert field in content, f"PF prompt missing field: {field}"
+
+
+def test_proforma_invoice_prompt_has_valid_until_and_purpose():
+    content = (PROMPTS_DIR / "proforma_invoice_v1.0.txt").read_text(encoding="utf-8")
+    assert "valid_until" in content
+    assert "payment_purpose" in content
+
+
+def test_proforma_invoice_prompt_distinguishes_from_invoice():
+    """PF prompt should mention it's a pre-invoice document."""
+    content = (PROMPTS_DIR / "proforma_invoice_v1.0.txt").read_text(encoding="utf-8")
+    # Pro-forma should be clearly labeled in the prompt
+    assert "pro-forma" in content.lower() or "proforma" in content.lower()
+
+
+# ---------------------------------------------------------------- v1.4 _render_prompt
+
+
+@pytest.mark.parametrize(
+    "doc_type",
+    ["purchase_order", "delivery_note", "proforma_invoice"],
+)
+def test_render_prompt_substitutes_new_type_placeholder(doc_type: str):
+    """_render_prompt must substitute the new v1.4 placeholders."""
+    template = f"Before {{{doc_type}_text}} after"
+    result = _render_prompt(template, "SAMPLE")
+    assert result == "Before SAMPLE after"
+
+
+def test_render_prompt_all_8_placeholders():
+    """All 8 doc-type placeholders must be substituted."""
+    template = " / ".join(
+        f"{{{dt}_text}}"
+        for dt in (
+            "invoice", "contract", "quote", "receipt", "credit_note",
+            "purchase_order", "delivery_note", "proforma_invoice",
+        )
+    )
+    result = _render_prompt(template, "X")
+    expected = " / ".join(["X"] * 8)
+    assert result == expected
