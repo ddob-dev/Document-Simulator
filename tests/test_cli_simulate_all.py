@@ -86,7 +86,7 @@ def test_simulate_credit_note(tmp_path: Path, monkeypatch):
 
 
 def test_simulate_mixed_5_types(tmp_path: Path, monkeypatch):
-    """v1.3: mixed cycles through all 5 doc types."""
+    """v1.4: with count=5, mixed produces first 5 of the 8-type cycle."""
     result, pdfs = _simulate(
         tmp_path, monkeypatch,
         ["--doc-type", "mixed", "--count", "5", "--seed", "42"],
@@ -97,16 +97,37 @@ def test_simulate_mixed_5_types(tmp_path: Path, monkeypatch):
     assert len(list(pdfs.glob("QTE-*.pdf"))) == 1
     assert len(list(pdfs.glob("RCP-*.pdf"))) == 1
     assert len(list(pdfs.glob("CRN-*.pdf"))) == 1
+    # New types not present (count=5 stops after credit_note)
+    assert len(list(pdfs.glob("PO-*.pdf"))) == 0
+    assert len(list(pdfs.glob("DN-*.pdf"))) == 0
+    assert len(list(pdfs.glob("PF-*.pdf"))) == 0
 
 
-def test_simulate_mixed_10_types(tmp_path: Path, monkeypatch):
-    """10 docs = 2 of each type."""
+def test_simulate_mixed_8_types(tmp_path: Path, monkeypatch):
+    """v1.4: mixed cycles through all 8 doc types."""
     result, pdfs = _simulate(
         tmp_path, monkeypatch,
-        ["--doc-type", "mixed", "--count", "10", "--seed", "42"],
+        ["--doc-type", "mixed", "--count", "8", "--seed", "42"],
     )
     assert result.exit_code == 0, result.output
-    for prefix in ("RAC", "CON", "QTE", "RCP", "CRN"):
+    assert len(list(pdfs.glob("RAC-*.pdf"))) == 1
+    assert len(list(pdfs.glob("CON-*.pdf"))) == 1
+    assert len(list(pdfs.glob("QTE-*.pdf"))) == 1
+    assert len(list(pdfs.glob("RCP-*.pdf"))) == 1
+    assert len(list(pdfs.glob("CRN-*.pdf"))) == 1
+    assert len(list(pdfs.glob("PO-*.pdf"))) == 1
+    assert len(list(pdfs.glob("DN-*.pdf"))) == 1
+    assert len(list(pdfs.glob("PF-*.pdf"))) == 1
+
+
+def test_simulate_mixed_16_types(tmp_path: Path, monkeypatch):
+    """16 docs = 2 of each of the 8 types."""
+    result, pdfs = _simulate(
+        tmp_path, monkeypatch,
+        ["--doc-type", "mixed", "--count", "16", "--seed", "42"],
+    )
+    assert result.exit_code == 0, result.output
+    for prefix in ("RAC", "CON", "QTE", "RCP", "CRN", "PO", "DN", "PF"):
         assert len(list(pdfs.glob(f"{prefix}-*.pdf"))) == 2
 
 
@@ -128,3 +149,32 @@ def test_simulate_count_zero_rejected(tmp_path: Path, monkeypatch):
         ["--doc-type", "invoice", "--count", "0"],
     )
     assert result.exit_code == 2
+
+
+# ---------------------------------------------------------------- purchase order, delivery note, proforma invoice
+
+def test_simulate_purchase_order(tmp_path: Path, monkeypatch):
+    result, pdfs = _simulate(
+        tmp_path, monkeypatch,
+        ["--doc-type", "purchase_order", "--count", "2", "--seed", "42"],
+    )
+    assert result.exit_code == 0, result.output
+    assert len(list(pdfs.glob("PO-*.pdf"))) == 2
+
+
+def test_simulate_delivery_note(tmp_path: Path, monkeypatch):
+    result, pdfs = _simulate(
+        tmp_path, monkeypatch,
+        ["--doc-type", "delivery_note", "--count", "2", "--seed", "42"],
+    )
+    assert result.exit_code == 0, result.output
+    assert len(list(pdfs.glob("DN-*.pdf"))) == 2
+
+
+def test_simulate_proforma_invoice(tmp_path: Path, monkeypatch):
+    result, pdfs = _simulate(
+        tmp_path, monkeypatch,
+        ["--doc-type", "proforma_invoice", "--count", "2", "--seed", "42"],
+    )
+    assert result.exit_code == 0, result.output
+    assert len(list(pdfs.glob("PF-*.pdf"))) == 2
