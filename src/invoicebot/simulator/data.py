@@ -109,6 +109,29 @@ def random_item(rng: random.Random) -> dict:
 ITEM_DESCRIPTIONS = _ITEM_DESCRIPTIONS  # exported for tests
 
 
+# ---------------------------------------------------------------- person names (for receipt payer)
+
+
+_FIRST_NAMES = [
+    "John", "Jane", "Mark", "Anna", "Peter", "Maria",
+    "Thomas", "Sarah", "Michael", "Laura", "David", "Elena",
+]
+
+_LAST_NAMES = [
+    "Smith", "Johnson", "Brown", "Davis", "Miller", "Wilson",
+    "Moore", "Taylor", "Anderson", "Thomas", "Jackson", "White",
+]
+
+
+def random_person_name(rng: random.Random) -> str:
+    """Generate a random person name (for receipt payer)."""
+    return f"{rng.choice(_FIRST_NAMES)} {rng.choice(_LAST_NAMES)}"
+
+
+FIRST_NAMES = _FIRST_NAMES
+LAST_NAMES = _LAST_NAMES
+
+
 
 # ---------------------------------------------------------------- contract pools
 
@@ -227,24 +250,62 @@ def random_credit_reason(rng: random.Random) -> str:
 CREDIT_REASONS_POOL = _CREDIT_REASONS_POOL
 
 
-# ---------------------------------------------------------------- person names (for receipt payer)
+# ---------------------------------------------------------------- PO pools (v1.4)
 
 
-_FIRST_NAMES = [
-    "John", "Jane", "Mark", "Anna", "Peter", "Maria",
-    "Thomas", "Sarah", "Michael", "Laura", "David", "Elena",
+_PO_TERMS_POOL = [
+    "Net 30",
+    "Net 60",
+    "FOB destination",
+    "Delivery within 14 days",
+    "Payment on delivery",
+    "2/10 net 30",
+    "CIF Incoterms 2020",
 ]
 
-_LAST_NAMES = [
-    "Smith", "Johnson", "Brown", "Davis", "Miller", "Wilson",
-    "Moore", "Taylor", "Anderson", "Thomas", "Jackson", "White",
+
+def random_po_terms(rng: random.Random) -> str:
+    """Generate a random PO terms string."""
+    return rng.choice(_PO_TERMS_POOL)
+
+
+PO_TERMS_POOL = _PO_TERMS_POOL
+
+
+# ---------------------------------------------------------------- DN pools (v1.4)
+
+
+_DN_UNITS_POOL = [
+    "pcs",
+    "kg",
+    "box",
+    "pallet",
+    "liter",
+    "meter",
+    "pack",
+]
+
+_DN_NOTES_POOL = [
+    "Handle with care – fragile contents",
+    "Deliver to loading dock B",
+    "Temperature-controlled shipment required",
+    "Signature required on delivery",
+    "Check contents upon receipt",
+    "Store in dry conditions",
+    "Do not stack more than 3 pallets high",
+    "Keep upright",
 ]
 
 
-def random_person_name(rng: random.Random) -> str:
-    """Generate a random person name (for receipt payer)."""
-    return f"{rng.choice(_FIRST_NAMES)} {rng.choice(_LAST_NAMES)}"
+def random_dn_unit(rng: random.Random) -> str:
+    """Generate a random delivery note unit."""
+    return rng.choice(_DN_UNITS_POOL)
 
 
-FIRST_NAMES = _FIRST_NAMES
-LAST_NAMES = _LAST_NAMES
+def random_dn_notes(rng: random.Random) -> str:
+    """Generate a random delivery note shipping notes."""
+    return rng.choice(_DN_NOTES_POOL)
+
+
+DN_UNITS_POOL = _DN_UNITS_POOL
+DN_NOTES_POOL = _DN_NOTES_POOL
