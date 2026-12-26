@@ -1,4 +1,4 @@
-"""Main orchestrator for invoice, contract, quote, receipt, credit note PDFs."""
+"""Main orchestrator for 8 document types (invoices, contracts, quotes, receipts, credit notes, POs, DNs, pro-forma invoices)."""
 
 from __future__ import annotations
 
@@ -16,18 +16,24 @@ from .data import (
     random_company,
     random_contract_extras,
     random_credit_reason,
+    random_dn_notes,
+    random_dn_unit,
     random_item,
     random_payment_method,
     random_person_name,
+    random_po_terms,
     random_quote_terms,
 )
+from .delivery_note_templates import render_delivery_note
 from .manifest import write_manifest
+from .proforma_invoice_templates import render_proforma_invoice
+from .purchase_order_templates import render_purchase_order
 from .quote_templates import render_quote
 from .receipt_templates import render_receipt
 from .scanner import degrade_pdf
 from .templates import render_invoice
 
-GENERATOR_VERSION = "0.3.0"
+GENERATOR_VERSION = "0.4.0"
 
 _VAT_RATES = ("22.00", "22.00", "22.00", "9.50", "5.00", "0.00")
 _PAYMENT_TERMS = (8, 15, 30)
@@ -39,10 +45,48 @@ _CONTRACT_DURATIONS_MONTHS = (6, 12, 18, 24, 36)
 
 # Document type ordering for mixed mode
 _DOC_TYPE_CYCLE = (
-    "invoice", "contract", "quote", "receipt", "credit_note",
+    "invoice",
+    "contract",
+    "quote",
+    "receipt",
+    "credit_note",
+    "purchase_order",
+    "delivery_note",
+    "proforma_invoice",
 )
 
 _VALID_DOC_TYPES = _DOC_TYPE_CYCLE + ("mixed",)
+
+
+# ---------------------------------------------------------------- shared line builder
+
+
+def _build_lines(rng: random.Random, n_lines: int) -> tuple[list[dict], Decimal]:
+    """Build n_lines line items with prices. Returns (lines, net_total)."""
+    lines: list[dict] = []
+    net_total = Decimal("0")
+    for _ in range(n_lines):
+        raw = random_item(rng)
+        qty = Decimal(raw["quantity"])
+        unit_price = Decimal(raw["unit_price_cents"]) / Decimal("100")
+        line_total = (qty * unit_price).quantize(Decimal("0.01"))
+        lines.append({
+            "description": raw["description"],
+            "quantity": str(qty),
+            "unit_price": f"{unit_price:.2f}",
+            "total": f"{line_total:.2f}",
+        })
+        net_total += line_total
+    return lines, net_total.quantize(Decimal("0.01"))
+
+
+def _compute_totals(
+    net_total: Decimal, vat_rate: Decimal
+) -> tuple[Decimal, Decimal]:
+    """Compute (vat_amount, gross) from net_total and vat_rate."""
+    vat_amount = (net_total * vat_rate / Decimal("100")).quantize(Decimal("0.01"))
+    gross = (net_total + vat_amount).quantize(Decimal("0.01"))
+    return vat_amount, gross
 
 
 # ---------------------------------------------------------------- invoice builder
@@ -61,28 +105,9 @@ def _build_invoice_data(rng: random.Random, invoice_number: str) -> dict:
         customer = random_company(rng)
         guard += 1
 
-    n_lines = rng.randint(1, 8)
-    lines: list[dict] = []
-    net_total = Decimal("0")
-    for _ in range(n_lines):
-        raw = random_item(rng)
-        qty = Decimal(raw["quantity"])
-        unit_price = Decimal(raw["unit_price_cents"]) / Decimal("100")
-        line_total = (qty * unit_price).quantize(Decimal("0.01"))
-        lines.append({
-            "description": raw["description"],
-            "quantity": str(qty),
-            "unit_price": f"{unit_price:.2f}",
-            "total": f"{line_total:.2f}",
-        })
-        net_total += line_total
-
-    net_total = net_total.quantize(Decimal("0.01"))
+    lines, net_total = _build_lines(rng, rng.randint(1, 8))
     vat_rate = Decimal(rng.choice(_VAT_RATES))
-    vat_amount = (net_total * vat_rate / Decimal("100")).quantize(Decimal("0.01"))
-    gross = (net_total + vat_amount).quantize(Decimal("0.01"))
-
-    reference = f"TI00 {rng.randint(100000, 999999)}"
+    vat_amount, gross = _compute_totals(net_total, vat_rate)
 
     return {
         "invoice_number": invoice_number,
@@ -100,7 +125,7 @@ def _build_invoice_data(rng: random.Random, invoice_number: str) -> dict:
         "vat_rate": f"{vat_rate:.2f}",
         "currency": "EUR",
         "lines": lines,
-        "reference": reference,
+        "reference": f"TI00 {rng.randint(100000, 999999)}",
         "payment_purpose": f"Payment for invoice {invoice_number}",
         "notes": None,
     }
@@ -126,7 +151,6 @@ def _build_contract_data(rng: random.Random, contract_number: str) -> dict:
 
     contract_value = Decimal(rng.randint(100000, 10000000)) / Decimal("100")
     payment_terms = rng.choice(_CONTRACT_PAYMENT_TERMS)
-
     extras = random_contract_extras(rng)
 
     return {
@@ -165,26 +189,9 @@ def _build_quote_data(rng: random.Random, quote_number: str) -> dict:
         customer = random_company(rng)
         guard += 1
 
-    n_lines = rng.randint(1, 8)
-    lines: list[dict] = []
-    net_total = Decimal("0")
-    for _ in range(n_lines):
-        raw = random_item(rng)
-        qty = Decimal(raw["quantity"])
-        unit_price = Decimal(raw["unit_price_cents"]) / Decimal("100")
-        line_total = (qty * unit_price).quantize(Decimal("0.01"))
-        lines.append({
-            "description": raw["description"],
-            "quantity": str(qty),
-            "unit_price": f"{unit_price:.2f}",
-            "total": f"{line_total:.2f}",
-        })
-        net_total += line_total
-
-    net_total = net_total.quantize(Decimal("0.01"))
+    lines, net_total = _build_lines(rng, rng.randint(1, 8))
     vat_rate = Decimal(rng.choice(_VAT_RATES))
-    vat_amount = (net_total * vat_rate / Decimal("100")).quantize(Decimal("0.01"))
-    gross = (net_total + vat_amount).quantize(Decimal("0.01"))
+    vat_amount, gross = _compute_totals(net_total, vat_rate)
 
     return {
         "quote_number": quote_number,
@@ -214,14 +221,10 @@ def _build_receipt_data(rng: random.Random, receipt_number: str) -> dict:
     year = rng.choice([2024, 2025])
     receipt_date = date(year, rng.randint(1, 12), rng.randint(1, 28))
 
-    # Payee is a company, payer is a person
     payee = random_company(rng)
     payer_name = random_person_name(rng)
-
-    # Amount between 10.00 and 5000.00 EUR
     amount = Decimal(rng.randint(1000, 500000)) / Decimal("100")
 
-    # Reference: sometimes invoice number, sometimes None
     if rng.random() < 0.5:
         reference = f"RAC-{year}-{rng.randint(1, 999):04d}"
     else:
@@ -255,28 +258,10 @@ def _build_credit_note_data(rng: random.Random, credit_number: str) -> dict:
         customer = random_company(rng)
         guard += 1
 
-    n_lines = rng.randint(1, 6)
-    lines: list[dict] = []
-    net_total = Decimal("0")
-    for _ in range(n_lines):
-        raw = random_item(rng)
-        qty = Decimal(raw["quantity"])
-        unit_price = Decimal(raw["unit_price_cents"]) / Decimal("100")
-        line_total = (qty * unit_price).quantize(Decimal("0.01"))
-        lines.append({
-            "description": raw["description"],
-            "quantity": str(qty),
-            "unit_price": f"{unit_price:.2f}",
-            "total": f"{line_total:.2f}",
-        })
-        net_total += line_total
-
-    net_total = net_total.quantize(Decimal("0.01"))
+    lines, net_total = _build_lines(rng, rng.randint(1, 6))
     vat_rate = Decimal(rng.choice(_VAT_RATES))
-    vat_amount = (net_total * vat_rate / Decimal("100")).quantize(Decimal("0.01"))
-    gross = (net_total + vat_amount).quantize(Decimal("0.01"))
+    vat_amount, gross = _compute_totals(net_total, vat_rate)
 
-    # Original invoice reference (optional)
     if rng.random() < 0.7:
         original_invoice_number = f"RAC-{year}-{rng.randint(1, 999):04d}"
     else:
@@ -302,6 +287,152 @@ def _build_credit_note_data(rng: random.Random, credit_number: str) -> dict:
     }
 
 
+# ---------------------------------------------------------------- purchase order builder
+
+
+def _build_purchase_order_data(rng: random.Random, po_number: str) -> dict:
+    """Assemble one full PurchaseOrder-shaped dict."""
+    year = rng.choice([2024, 2025])
+    po_date = date(year, rng.randint(1, 12), rng.randint(1, 28))
+    delivery_date = po_date + timedelta(days=rng.randint(5, 30))
+
+    supplier = random_company(rng)
+    buyer = random_company(rng)
+    guard = 0
+    while buyer["name"] == supplier["name"] and guard < 10:
+        buyer = random_company(rng)
+        guard += 1
+
+    lines, net_total = _build_lines(rng, rng.randint(1, 6))
+    vat_rate = Decimal(rng.choice(_VAT_RATES))
+    vat_amount, gross = _compute_totals(net_total, vat_rate)
+
+    reference = (
+        f"RAC-{year}-{rng.randint(1, 999):04d}"
+        if rng.random() < 0.5
+        else None
+    )
+
+    return {
+        "po_number": po_number,
+        "po_date": po_date.isoformat(),
+        "delivery_date": delivery_date.isoformat(),
+        "supplier_name": supplier["name"],
+        "supplier_vat_id": supplier["vat"],
+        "supplier_address": supplier["address"],
+        "buyer_name": buyer["name"],
+        "buyer_vat_id": buyer["vat"],
+        "buyer_address": buyer["address"],
+        "amount_net": f"{net_total:.2f}",
+        "amount_vat": f"{vat_amount:.2f}",
+        "amount_gross": f"{gross:.2f}",
+        "vat_rate": f"{vat_rate:.2f}",
+        "currency": "EUR",
+        "lines": lines,
+        "terms": random_po_terms(rng),
+        "reference": reference,
+    }
+
+
+# ---------------------------------------------------------------- delivery note builder
+
+
+def _build_delivery_note_data(rng: random.Random, dn_number: str) -> dict:
+    """Assemble one full DeliveryNote-shaped dict – NO PRICES."""
+    year = rng.choice([2024, 2025])
+    dn_date = date(year, rng.randint(1, 12), rng.randint(1, 28))
+    delivery_date = dn_date + timedelta(days=rng.randint(0, 10))
+
+    vendor = random_company(rng)
+    customer = random_company(rng)
+    guard = 0
+    while customer["name"] == vendor["name"] and guard < 10:
+        customer = random_company(rng)
+        guard += 1
+
+    # DN lines: description, quantity, unit ONLY (NO prices!)
+    n_lines = rng.randint(1, 8)
+    lines: list[dict] = []
+    for _ in range(n_lines):
+        raw = random_item(rng)
+        lines.append({
+            "description": raw["description"],
+            "quantity": str(raw["quantity"]),
+            "unit": random_dn_unit(rng),
+        })
+
+    # Reference: sometimes PO or invoice number, sometimes None
+    if rng.random() < 0.5:
+        prefix = rng.choice(["PO", "RAC"])
+        reference = f"{prefix}-{year}-{rng.randint(1, 999):04d}"
+    else:
+        reference = None
+
+    return {
+        "dn_number": dn_number,
+        "dn_date": dn_date.isoformat(),
+        "delivery_date": delivery_date.isoformat(),
+        "vendor_name": vendor["name"],
+        "vendor_vat_id": vendor["vat"],
+        "vendor_address": vendor["address"],
+        "customer_name": customer["name"],
+        "customer_vat_id": customer["vat"],
+        "customer_address": customer["address"],
+        "reference": reference,
+        "lines": lines,
+        "notes": random_dn_notes(rng),
+    }
+
+
+# ---------------------------------------------------------------- pro-forma invoice builder
+
+
+def _build_proforma_invoice_data(rng: random.Random, pf_number: str) -> dict:
+    """Assemble one full ProformaInvoice-shaped dict."""
+    year = rng.choice([2024, 2025])
+    pf_date = date(year, rng.randint(1, 12), rng.randint(1, 28))
+    valid_until = pf_date + timedelta(days=rng.randint(15, 60))
+
+    vendor = random_company(rng)
+    customer = random_company(rng)
+    guard = 0
+    while customer["name"] == vendor["name"] and guard < 10:
+        customer = random_company(rng)
+        guard += 1
+
+    lines, net_total = _build_lines(rng, rng.randint(1, 6))
+    vat_rate = Decimal(rng.choice(_VAT_RATES))
+    vat_amount, gross = _compute_totals(net_total, vat_rate)
+
+    reference = (
+        f"RAC-{year}-{rng.randint(1, 999):04d}"
+        if rng.random() < 0.7
+        else None
+    )
+
+    return {
+        "proforma_number": pf_number,
+        "proforma_date": pf_date.isoformat(),
+        "valid_until": valid_until.isoformat(),
+        "vendor_name": vendor["name"],
+        "vendor_vat_id": vendor["vat"],
+        "vendor_address": vendor["address"],
+        "vendor_iban": vendor["iban"],
+        "customer_name": customer["name"],
+        "customer_vat_id": customer["vat"],
+        "customer_address": customer["address"],
+        "amount_net": f"{net_total:.2f}",
+        "amount_vat": f"{vat_amount:.2f}",
+        "amount_gross": f"{gross:.2f}",
+        "vat_rate": f"{vat_rate:.2f}",
+        "currency": "EUR",
+        "lines": lines,
+        "reference": reference,
+        "payment_purpose": f"Advance payment for {pf_number}",
+        "notes": "Pay before delivery" if rng.random() < 0.5 else None,
+    }
+
+
 # ---------------------------------------------------------------- public API
 
 
@@ -323,7 +454,8 @@ def generate(
         template: "A" | "B" | "C" | "mixed" – applies to invoices only;
             other types use a single template.
         doc_type: One of: invoice, contract, quote, receipt, credit_note,
-            or "mixed" (cycles through all 5 types).
+            purchase_order, delivery_note, proforma_invoice, or "mixed"
+            (cycles through all 8 types).
 
     Returns:
         Manifest dict (also written to <out_dir>/manifest.json).
@@ -360,15 +492,16 @@ def generate(
     else:
         types = [doc_type] * count
 
-    counters: dict[str, int] = {
-        "invoice": 0, "contract": 0, "quote": 0, "receipt": 0, "credit_note": 0,
-    }
+    counters: dict[str, int] = {dt: 0 for dt in _DOC_TYPE_CYCLE}
     prefixes: dict[str, str] = {
         "invoice": "RAC",
         "contract": "CON",
         "quote": "QTE",
         "receipt": "RCP",
         "credit_note": "CRN",
+        "purchase_order": "PO",
+        "delivery_note": "DN",
+        "proforma_invoice": "PF",
     }
     field_name: dict[str, str] = {
         "invoice": "invoice_number",
@@ -376,6 +509,9 @@ def generate(
         "quote": "quote_number",
         "receipt": "receipt_number",
         "credit_note": "credit_number",
+        "purchase_order": "po_number",
+        "delivery_note": "dn_number",
+        "proforma_invoice": "proforma_number",
     }
     builders = {
         "invoice": _build_invoice_data,
@@ -383,6 +519,9 @@ def generate(
         "quote": _build_quote_data,
         "receipt": _build_receipt_data,
         "credit_note": _build_credit_note_data,
+        "purchase_order": _build_purchase_order_data,
+        "delivery_note": _build_delivery_note_data,
+        "proforma_invoice": _build_proforma_invoice_data,
     }
     renderers = {
         "invoice": None,  # special – uses render_invoice(tpl, ...)
@@ -390,6 +529,9 @@ def generate(
         "quote": render_quote,
         "receipt": render_receipt,
         "credit_note": render_credit_note,
+        "purchase_order": render_purchase_order,
+        "delivery_note": render_delivery_note,
+        "proforma_invoice": render_proforma_invoice,
     }
 
     for dtype in types:
@@ -403,7 +545,7 @@ def generate(
             tpl = rng.choice(_TEMPLATE_KEYS) if template == "mixed" else template
             render_invoice(tpl, data, pdf_path)
         else:
-            tpl = dtype  # single template per non-invoice type
+            tpl = dtype
             renderers[dtype](data, pdf_path)
 
         gt_path = gt_dir / f"{number}.json"
