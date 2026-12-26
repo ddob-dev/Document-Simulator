@@ -31,20 +31,24 @@ def test_generate_contracts_creates_files(tmp_path: Path):
 
 
 def test_generate_mixed_mode(tmp_path: Path):
-    """v1.3: mixed cycles through all 5 doc types (invoice → contract → quote → receipt → credit_note)."""
-    m = generate(count=10, out_dir=tmp_path, seed=42, doc_type="mixed")
-    assert m["count"] == 10
+    """v1.4: mixed cycles through all 8 doc types."""
+    m = generate(count=16, out_dir=tmp_path, seed=42, doc_type="mixed")
+    assert m["count"] == 16
 
-    # 10 documents / 5 types = 2 of each
+    # 16 documents / 8 types = 2 of each
     assert len(list((tmp_path / "pdf").glob("RAC-*.pdf"))) == 2
     assert len(list((tmp_path / "pdf").glob("CON-*.pdf"))) == 2
     assert len(list((tmp_path / "pdf").glob("QTE-*.pdf"))) == 2
     assert len(list((tmp_path / "pdf").glob("RCP-*.pdf"))) == 2
     assert len(list((tmp_path / "pdf").glob("CRN-*.pdf"))) == 2
+    assert len(list((tmp_path / "pdf").glob("PO-*.pdf"))) == 2
+    assert len(list((tmp_path / "pdf").glob("DN-*.pdf"))) == 2
+    assert len(list((tmp_path / "pdf").glob("PF-*.pdf"))) == 2
 
     types = [e["doc_type"] for e in m["entries"]]
     expected_cycle = [
-        "invoice", "contract", "quote", "receipt", "credit_note"
+        "invoice", "contract", "quote", "receipt", "credit_note",
+        "purchase_order", "delivery_note", "proforma_invoice",
     ] * 2
     assert types == expected_cycle
 
@@ -160,20 +164,26 @@ def test_contract_pdf_contains_all_parties(tmp_path: Path):
 
 
 def test_mixed_manifest_has_both_types(tmp_path: Path):
-    """v1.3: mixed cycles through all 5 doc types (invoice → contract → quote → receipt → credit_note).
+    """v1.4: mixed cycles through all 8 doc types.
 
-    With count=10, each type appears exactly 2×.
+    With count=16, each type appears exactly 2×.
     """
-    m = generate(count=10, out_dir=tmp_path, seed=42, doc_type="mixed")
+    m = generate(count=16, out_dir=tmp_path, seed=42, doc_type="mixed")
     types = [e["doc_type"] for e in m["entries"]]
     assert types.count("invoice") == 2
     assert types.count("contract") == 2
     assert types.count("quote") == 2
     assert types.count("receipt") == 2
     assert types.count("credit_note") == 2
-    # All 5 prefix groups exist
+    assert types.count("purchase_order") == 2
+    assert types.count("delivery_note") == 2
+    assert types.count("proforma_invoice") == 2
+    # All 8 prefix groups exist
     assert len(list((tmp_path / "pdf").glob("RAC-*.pdf"))) == 2
     assert len(list((tmp_path / "pdf").glob("CON-*.pdf"))) == 2
     assert len(list((tmp_path / "pdf").glob("QTE-*.pdf"))) == 2
     assert len(list((tmp_path / "pdf").glob("RCP-*.pdf"))) == 2
     assert len(list((tmp_path / "pdf").glob("CRN-*.pdf"))) == 2
+    assert len(list((tmp_path / "pdf").glob("PO-*.pdf"))) == 2
+    assert len(list((tmp_path / "pdf").glob("DN-*.pdf"))) == 2
+    assert len(list((tmp_path / "pdf").glob("PF-*.pdf"))) == 2
