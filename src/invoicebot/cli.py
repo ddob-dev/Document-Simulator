@@ -258,7 +258,10 @@ def simulate(
     template: str = typer.Option("mixed", "--template", "-t", help="A, B, C or 'mixed' (applies to invoices)."),
     doc_type: str = typer.Option(
         "invoice", "--doc-type",
-        help="invoice | contract | quote | receipt | credit_note | mixed.",
+        help=(
+            "invoice | contract | quote | receipt | credit_note | "
+            "purchase_order | delivery_note | proforma_invoice | mixed."
+        ),
     ),
 ) -> None:
     """Generate synthetic invoice/contract PDFs + ground-truth JSON."""
@@ -270,11 +273,13 @@ def simulate(
         console.print("[red]✗ --template must be A, B, C or 'mixed'[/red]")
         raise typer.Exit(code=2)
     if doc_type not in {
-        "invoice", "contract", "quote", "receipt", "credit_note", "mixed",
+        "invoice", "contract", "quote", "receipt", "credit_note",
+        "purchase_order", "delivery_note", "proforma_invoice", "mixed",
     }:
         console.print(
             "[red]✗ --doc-type must be invoice, contract, quote, receipt, "
-            "credit_note or mixed[/red]\n"
+            "credit_note, purchase_order, delivery_note, proforma_invoice "
+            "or mixed[/red]\n"
             "[dim]   (note: 'auto' is only supported for `process`)[/dim]"
         )
         raise typer.Exit(code=2)
