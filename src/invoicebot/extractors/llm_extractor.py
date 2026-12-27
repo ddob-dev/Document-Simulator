@@ -15,7 +15,10 @@ from pydantic import ValidationError
 from invoicebot.models import (
     Contract,
     CreditNote,
+    DeliveryNote,
     Invoice,
+    ProformaInvoice,
+    PurchaseOrder,
     Quote,
     Receipt,
 )
@@ -72,7 +75,16 @@ class ContractResult:
 
 
 Document = Union[Invoice, Contract, Quote, Receipt, CreditNote]
-DocType = Literal["invoice", "contract", "quote", "receipt", "credit_note"]
+DocType = Literal[
+    "invoice",
+    "contract",
+    "quote",
+    "receipt",
+    "credit_note",
+    "purchase_order",
+    "delivery_note",
+    "proforma_invoice",
+]
 
 
 @dataclass
@@ -148,6 +160,9 @@ _MODEL_BY_TYPE: dict[str, type] = {
     "quote": Quote,
     "receipt": Receipt,
     "credit_note": CreditNote,
+    "purchase_order": PurchaseOrder,
+    "delivery_note": DeliveryNote,
+    "proforma_invoice": ProformaInvoice,
 }
 
 _SYSTEM_PROMPT_BY_TYPE: dict[str, str] = {
@@ -156,6 +171,9 @@ _SYSTEM_PROMPT_BY_TYPE: dict[str, str] = {
     "quote": _SYSTEM_PROMPT_QUOTE,
     "receipt": _SYSTEM_PROMPT_RECEIPT,
     "credit_note": _SYSTEM_PROMPT_CREDIT_NOTE,
+    "purchase_order": _SYSTEM_PROMPT_PURCHASE_ORDER,
+    "delivery_note": _SYSTEM_PROMPT_DELIVERY_NOTE,
+    "proforma_invoice": _SYSTEM_PROMPT_PROFORMA_INVOICE,
 }
 
 _NUMBER_FIELD_BY_TYPE: dict[str, str] = {
@@ -164,6 +182,9 @@ _NUMBER_FIELD_BY_TYPE: dict[str, str] = {
     "quote": "quote_number",
     "receipt": "receipt_number",
     "credit_note": "credit_number",
+    "purchase_order": "po_number",
+    "delivery_note": "dn_number",
+    "proforma_invoice": "proforma_number",
 }
 
 
