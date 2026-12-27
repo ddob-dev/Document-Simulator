@@ -20,7 +20,10 @@ from invoicebot.extractors import llm_extractor
 from invoicebot.models import (
     Contract,
     CreditNote,
+    DeliveryNote,
     Invoice,
+    ProformaInvoice,
+    PurchaseOrder,
     Quote,
     Receipt,
 )
@@ -113,6 +116,71 @@ VALID_CREDIT_NOTE = {
     ],
 }
 
+VALID_PURCHASE_ORDER = {
+    "po_number": "PO-2025-0001",
+    "po_date": "2025-03-15",
+    "delivery_date": "2025-04-15",
+    "supplier_name": "Supplier Co.",
+    "supplier_vat_id": "TI12345678",
+    "supplier_address": "Slovenska 1, 1000 Ljubljana",
+    "buyer_name": "Buyer Inc.",
+    "buyer_vat_id": "TI87654321",
+    "buyer_address": "Prešernova 5, 2000 Maribor",
+    "amount_net": "100.00",
+    "amount_vat": "22.00",
+    "amount_gross": "122.00",
+    "vat_rate": "22.0",
+    "currency": "EUR",
+    "lines": [
+        {"description": "Widget", "quantity": "10",
+         "unit_price": "10.00", "total": "100.00"}
+    ],
+    "terms": "Net 30",
+    "reference": "RAC-2024-0042",
+}
+
+VALID_DELIVERY_NOTE = {
+    "dn_number": "DN-2025-0001",
+    "dn_date": "2025-03-15",
+    "delivery_date": "2025-03-16",
+    "vendor_name": "Vendor Co.",
+    "vendor_vat_id": "TI12345678",
+    "vendor_address": "Slovenska 1, 1000 Ljubljana",
+    "customer_name": "Customer Inc.",
+    "customer_vat_id": "TI87654321",
+    "customer_address": "Prešernova 5, 2000 Maribor",
+    "reference": "PO-2025-0042",
+    "lines": [
+        {"description": "Widget", "quantity": "5", "unit": "pcs"},
+    ],
+    "notes": "Handle with care",
+}
+
+VALID_PROFORMA_INVOICE = {
+    "proforma_number": "PF-2025-0001",
+    "proforma_date": "2025-03-15",
+    "valid_until": "2025-04-15",
+    "vendor_name": "Vendor Co.",
+    "vendor_vat_id": "TI12345678",
+    "vendor_address": "Slovenska 1, 1000 Ljubljana",
+    "vendor_iban": "TI56200001234567891",
+    "customer_name": "Customer Inc.",
+    "customer_vat_id": "TI87654321",
+    "customer_address": "Prešernova 5, 2000 Maribor",
+    "amount_net": "100.00",
+    "amount_vat": "22.00",
+    "amount_gross": "122.00",
+    "vat_rate": "22.0",
+    "currency": "EUR",
+    "lines": [
+        {"description": "Service", "quantity": "1",
+         "unit_price": "100.00", "total": "100.00"}
+    ],
+    "reference": "RAC-2024-0042",
+    "payment_purpose": "Advance payment for order",
+    "notes": "Pay before delivery",
+}
+
 SAMPLE_TEXT = (
     "Sample document text with enough characters to pass min_text_chars=50. "
     "Invoice or contract or quote, whatever."
@@ -124,6 +192,9 @@ PAYLOADS = {
     "quote": (VALID_QUOTE, Quote),
     "receipt": (VALID_RECEIPT, Receipt),
     "credit_note": (VALID_CREDIT_NOTE, CreditNote),
+    "purchase_order": (VALID_PURCHASE_ORDER, PurchaseOrder),
+    "delivery_note": (VALID_DELIVERY_NOTE, DeliveryNote),
+    "proforma_invoice": (VALID_PROFORMA_INVOICE, ProformaInvoice),
 }
 
 
@@ -146,7 +217,10 @@ def prompt_files(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     prompts_dir = tmp_path / "config" / "prompts"
     prompts_dir.mkdir(parents=True)
-    for dt in ("invoice", "contract", "quote", "receipt", "credit_note"):
+    for dt in (
+        "invoice", "contract", "quote", "receipt", "credit_note",
+        "purchase_order", "delivery_note", "proforma_invoice",
+        ):
         (prompts_dir / f"{dt}_v1.0.txt").write_text(
             f"Extract {dt} from: {{{dt}_text}}\nJSON:",
             encoding="utf-8",
@@ -217,7 +291,7 @@ def test_extract_document_default_prompt_paths(
 
 def test_unknown_doc_type_raises(ollama_up, prompt_files):
     with pytest.raises(LLMExtractionError, match="Unknown doc_type"):
-        extract_document(SAMPLE_TEXT, "purchase_order")  # type: ignore[arg-type]
+        extract_document(SAMPLE_TEXT, "bogus_doc_type")  # type: ignore[arg-type]
 
 
 def test_short_text_raises(ollama_up, prompt_files):
