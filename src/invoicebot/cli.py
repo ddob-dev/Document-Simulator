@@ -72,7 +72,10 @@ from invoicebot.utils import (
 from invoicebot.validators import (
     validate_contract,
     validate_credit_note,
+    validate_delivery_note,
     validate_invoice,
+    validate_proforma_invoice,
+    validate_purchase_order,
     validate_quote,
     validate_receipt,
 )
@@ -84,6 +87,9 @@ _VALIDATE_BY_TYPE = {
     "quote": validate_quote,
     "receipt": validate_receipt,
     "credit_note": validate_credit_note,
+    "purchase_order": validate_purchase_order,
+    "delivery_note": validate_delivery_note,
+    "proforma_invoice": validate_proforma_invoice,
 }
 
 _NUMBER_FIELD_BY_TYPE = {
@@ -92,6 +98,9 @@ _NUMBER_FIELD_BY_TYPE = {
     "quote": "quote_number",
     "receipt": "receipt_number",
     "credit_note": "credit_number",
+    "purchase_order": "po_number",
+    "delivery_note": "dn_number",
+    "proforma_invoice": "proforma_number",
 }
 
 # (number_field, amount_field) – used in summary tables and review list
@@ -101,6 +110,9 @@ _NUMBER_AMOUNT_FIELDS_BY_TYPE = {
     "quote": ("quote_number", "amount_gross"),
     "receipt": ("receipt_number", "amount"),
     "credit_note": ("credit_number", "amount_gross"),
+    "purchase_order": ("po_number", "amount_gross"),
+    "delivery_note": ("dn_number", None),  # DN has no amount
+    "proforma_invoice": ("proforma_number", "amount_gross"),
 }
 
 # (label, color) – used in process summary breakdown
@@ -110,9 +122,21 @@ _DOC_TYPE_LABELS = {
     "quote": ("Quotes", "cyan"),
     "receipt": ("Receipts", "yellow"),
     "credit_note": ("Credit Notes", "green"),
+    "purchase_order": ("Purchase Orders", "bright_yellow"),
+    "delivery_note": ("Delivery Notes", "bright_cyan"),
+    "proforma_invoice": ("Pro-forma Invoices", "bright_magenta"),
 }
 
-_ALL_DOC_TYPES = ("invoice", "contract", "quote", "receipt", "credit_note")
+_ALL_DOC_TYPES = (
+    "invoice",
+    "contract",
+    "quote",
+    "receipt",
+    "credit_note",
+    "purchase_order",
+    "delivery_note",
+    "proforma_invoice",
+)
 
 _FILE_PREFIX_BY_TYPE = {
     "invoice": "invoices",
@@ -120,6 +144,9 @@ _FILE_PREFIX_BY_TYPE = {
     "quote": "quotes",
     "receipt": "receipts",
     "credit_note": "credit_notes",
+    "purchase_order": "purchase_orders",
+    "delivery_note": "delivery_notes",
+    "proforma_invoice": "proforma_invoices",
 }
 
 # ---------------------------------------------------------------- benchmark helpers (v1.3)
@@ -696,13 +723,16 @@ def process(
                 "ocr_required": method == "needs_ocr",
                 "text": text,
                 **ocr_meta,
-                # Always include all 5 doc-type keys (one populated, rest null) –
-                # matches ExtractionRecord schema (v1.3).
+                # Always include all 8 doc-type keys (one populated, rest null) –
+                # matches ExtractionRecord schema (v1.4).
                 "invoice": None,
                 "contract": None,
                 "quote": None,
                 "receipt": None,
                 "credit_note": None,
+                "purchase_order": None,
+                "delivery_note": None,
+                "proforma_invoice": None,
             }
             if doc_payload is not None:
                 payload[effective_doc_type] = doc_payload
@@ -1070,6 +1100,96 @@ def _show_credit_note(cn: dict) -> None:
             )
         console.print(lt)
 
+# add 3 _show_ functions
+
+def _show_purchase_order(po: dict) -> None:
+    t = Table(title=f" {po.get('po_number', '–')}")
+    t.add_column("Field", style="cyan")
+    t.add_column("Value")
+    for key in (
+        "po_number", "po_date", "delivery_date",
+        "supplier_name", "supplier_vat_id", "supplier_address",
+        "buyer_name", "buyer_vat_id", "buyer_address",
+        "amount_net", "amount_vat", "amount_gross", "vat_rate",
+        "currency", "terms", "reference",
+    ):
+        t.add_row(key, str(po.get(key, "–")))
+    console.print(t)
+
+    if po.get("lines"):
+        lt = Table(title="PO Items")
+        lt.add_column("#", justify="right", style="dim")
+        lt.add_column("Description")
+        lt.add_column("Qty", justify="right")
+        lt.add_column("Price", justify="right")
+        lt.add_column("Total", justify="right")
+        for i, line in enumerate(po["lines"], 1):
+            lt.add_row(
+                str(i), line.get("description", "–"),
+                str(line.get("quantity", "–")),
+                str(line.get("unit_price", "–")),
+                str(line.get("total", "–")),
+            )
+        console.print(lt)
+
+
+def _show_delivery_note(dn: dict) -> None:
+    t = Table(title=f" {dn.get('dn_number', '–')}")
+    t.add_column("Field", style="cyan")
+    t.add_column("Value")
+    for key in (
+        "dn_number", "dn_date", "delivery_date",
+        "vendor_name", "vendor_vat_id", "vendor_address",
+        "customer_name", "customer_vat_id", "customer_address",
+        "reference", "notes",
+    ):
+        t.add_row(key, str(dn.get(key, "–")))
+    console.print(t)
+
+    if dn.get("lines"):
+        lt = Table(title="DN Items")
+        lt.add_column("#", justify="right", style="dim")
+        lt.add_column("Description")
+        lt.add_column("Qty", justify="right")
+        lt.add_column("Unit")
+        for i, line in enumerate(dn["lines"], 1):
+            lt.add_row(
+                str(i), line.get("description", "–"),
+                str(line.get("quantity", "–")),
+                str(line.get("unit", "–")),
+            )
+        console.print(lt)
+
+
+def _show_proforma_invoice(pf: dict) -> None:
+    t = Table(title=f" {pf.get('proforma_number', '–')}")
+    t.add_column("Field", style="cyan")
+    t.add_column("Value")
+    for key in (
+        "proforma_number", "proforma_date", "valid_until",
+        "vendor_name", "vendor_vat_id", "vendor_address", "vendor_iban",
+        "customer_name", "customer_vat_id", "customer_address",
+        "amount_net", "amount_vat", "amount_gross", "vat_rate",
+        "currency", "reference", "payment_purpose", "notes",
+    ):
+        t.add_row(key, str(pf.get(key, "–")))
+    console.print(t)
+
+    if pf.get("lines"):
+        lt = Table(title="PF Items")
+        lt.add_column("#", justify="right", style="dim")
+        lt.add_column("Description")
+        lt.add_column("Qty", justify="right")
+        lt.add_column("Price", justify="right")
+        lt.add_column("Total", justify="right")
+        for i, line in enumerate(pf["lines"], 1):
+            lt.add_row(
+                str(i), line.get("description", "–"),
+                str(line.get("quantity", "–")),
+                str(line.get("unit_price", "–")),
+                str(line.get("total", "–")),
+            )
+        console.print(lt)
 
 def _show_validation(val: dict) -> None:
     vt = Table(title="Validation")
@@ -1110,6 +1230,9 @@ def show(doc_id: str = typer.Argument(..., help="Document ID (short hash)")) -> 
         "quote": ("quote", _show_quote),
         "receipt": ("receipt", _show_receipt),
         "credit_note": ("credit_note", _show_credit_note),
+        "purchase_order": ("purchase_order", _show_purchase_order),
+        "delivery_note": ("delivery_note", _show_delivery_note),
+        "proforma_invoice": ("proforma_invoice", _show_proforma_invoice),
     }
 
     # Try the recorded doc_type first; fall back to detecting populated payload
@@ -1203,6 +1326,21 @@ def review_list() -> None:
             number = cn.get("credit_number", "–")
             party = cn.get("vendor_name", "–")
             amount = cn.get("amount_gross", "–")
+        elif rec_type == "purchase_order" or isinstance(data.get("purchase_order"), dict):
+            po = data.get("purchase_order", {}) or {}
+            number = po.get("po_number", "–")
+            party = po.get("supplier_name", "–")
+            amount = po.get("amount_gross", "–")
+        elif rec_type == "delivery_note" or isinstance(data.get("delivery_note"), dict):
+            dn = data.get("delivery_note", {}) or {}
+            number = dn.get("dn_number", "–")
+            party = dn.get("vendor_name", "–")
+            amount = "–"  # DN has no amount
+        elif rec_type == "proforma_invoice" or isinstance(data.get("proforma_invoice"), dict):
+            pf = data.get("proforma_invoice", {}) or {}
+            number = pf.get("proforma_number", "–")
+            party = pf.get("vendor_name", "–")
+            amount = pf.get("amount_gross", "–")
         else:
             inv = data.get("invoice", {}) or {}
             number = inv.get("invoice_number", "–")
