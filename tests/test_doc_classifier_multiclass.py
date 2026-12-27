@@ -185,7 +185,7 @@ def test_tie_receipt_vs_credit_note_breaks_to_receipt():
 # ---------------------------------------------------------------- signals dict structure
 
 
-def test_all_5_signals_present():
+def test_all_8_signals_present():
     doc_type, signals = classify_document(SAMPLE_QUOTE)
     assert set(signals.keys()) == {
         "invoice_signals",
@@ -193,6 +193,9 @@ def test_all_5_signals_present():
         "quote_signals",
         "receipt_signals",
         "credit_note_signals",
+        "purchase_order_signals",
+        "delivery_note_signals",
+        "proforma_invoice_signals",
     }
 
 
