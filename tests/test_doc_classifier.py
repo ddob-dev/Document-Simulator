@@ -76,9 +76,9 @@ def test_empty_text_defaults_to_invoice():
     """Tie-break: invoice (safer default)."""
     doc_type, signals = classify_document("")
     assert doc_type == "invoice"
-    # v1.3: all 5 signal counts must be 0
+    # v1.4: all 8 signal counts must be 0
     assert all(v == 0 for v in signals.values())
-    assert len(signals) == 5
+    assert len(signals) == 8
 
 
 def test_neutral_text_defaults_to_invoice():
@@ -112,7 +112,7 @@ def test_case_insensitive():
 
 
 def test_signals_dict_structure():
-    """Signals dict has expected keys with int values (v1.3: 5 types)."""
+    """Signals dict has expected keys with int values (v1.4: 8 types)."""
     doc_type, signals = classify_document(SAMPLE_INVOICE_TEXT)
     expected_keys = {
         "invoice_signals",
@@ -120,6 +120,9 @@ def test_signals_dict_structure():
         "quote_signals",
         "receipt_signals",
         "credit_note_signals",
+        "purchase_order_signals",
+        "delivery_note_signals",
+        "proforma_invoice_signals",
     }
     assert set(signals.keys()) == expected_keys
     assert all(isinstance(v, int) for v in signals.values())
