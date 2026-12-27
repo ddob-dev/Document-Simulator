@@ -1,11 +1,20 @@
-"""Multi-class document classification (5 types)."""
+"""Multi-class document classification (8 types)."""
 
 from __future__ import annotations
 
 import re
 from typing import Literal
 
-DocType = Literal["invoice", "contract", "quote", "receipt", "credit_note"]
+DocType = Literal[
+    "invoice",
+    "contract",
+    "quote",
+    "receipt",
+    "credit_note",
+    "purchase_order",
+    "delivery_note",
+    "proforma_invoice",
+]
 
 # Signal patterns per doc type (English keywords).
 # Each doc type gets its own set – classification counts how many
@@ -64,22 +73,51 @@ DOC_TYPE_SIGNALS: dict[str, tuple[str, ...]] = {
         r"\bcorrection\b",
         r"\boriginal invoice\b",
     ),
+    "purchase_order": (
+        r"\bpurchase order\b",
+        r"\bPO number\b",
+        r"\bPO date\b",
+        r"\bsupplier\b",
+        r"\bbuyer\b",
+        r"\bPO-\d{4}-\d{4}\b",
+    ),
+    "delivery_note": (
+        r"\bdelivery note\b",
+        r"\bDN number\b",
+        r"\bDN date\b",
+        r"\bships\b",
+        r"\breceives\b",
+        r"\bshipped\b",
+        r"\bdelivered\b",
+        r"\bdispatch\b",
+        r"\bDN-\d{4}-\d{4}\b",
+    ),
+    "proforma_invoice": (
+        r"\bpro-?forma\b",
+        r"\bpro-?forma invoice\b",
+        r"\bpro-?forma number\b",
+        r"\bpro-?forma date\b",
+        r"\bpayment purpose\b",
+        r"\badvance payment\b",
+        r"\bpayment request\b",
+    ),
 }
 
-# Tie-break priority (most common first).
-# When two or more types have the same top signal count, the type
-# that appears earlier in this tuple wins.
+# Tie-break priority: built-ins first (safest defaults), then new v1.4 types.
 _TIE_BREAK_ORDER: tuple[DocType, ...] = (
     "invoice",
     "contract",
     "quote",
     "receipt",
     "credit_note",
+    "purchase_order",
+    "delivery_note",
+    "proforma_invoice",
 )
 
 
 def classify_document(text: str) -> tuple[DocType, dict[str, int]]:
-    """Classify a document into one of 5 types based on text signals.
+    """Classify a document into one of 8 types based on text signals.
 
     Algorithm:
       1. Count matches for each doc type's signal set
@@ -91,11 +129,12 @@ def classify_document(text: str) -> tuple[DocType, dict[str, int]]:
         text: Raw document text (from PDF extraction or OCR).
 
     Returns:
-        ``(doc_type, signals_dict)`` where ``signals_dict`` has all 5
+        ``(doc_type, signals_dict)`` where ``signals_dict`` has all 8
         counts keyed as ``{doc_type}_signals``:
         ``{"invoice_signals": int, "contract_signals": int,
            "quote_signals": int, "receipt_signals": int,
-           "credit_note_signals": int}``.
+           "credit_note_signals": int, "purchase_order_signals": int,
+           "delivery_note_signals": int, "proforma_invoice_signals": int}``.
     """
     counts = {
         dt: _count_signals(text, patterns)
@@ -105,7 +144,6 @@ def classify_document(text: str) -> tuple[DocType, dict[str, int]]:
 
     max_count = max(counts.values())
     if max_count == 0:
-        # No signals → default to invoice (safe default)
         return "invoice", signals_dict
 
     # Tie-break using priority order
