@@ -10,18 +10,27 @@ from invoicebot.utils import (
     CONTRACT_CRITICAL_FIELDS,
     CREDIT_NOTE_CRITICAL_FIELDS,
     CRITICAL_FIELDS,
+    DN_CRITICAL_FIELDS,
+    PF_CRITICAL_FIELDS,
+    PO_CRITICAL_FIELDS,
     QUOTE_CRITICAL_FIELDS,
     RECEIPT_CRITICAL_FIELDS,
     aggregate_accuracy,
     compare_contract,
     compare_credit_note,
+    compare_delivery_note,
     compare_invoice,
+    compare_proforma_invoice,
+    compare_purchase_order,
     compare_quote,
     compare_receipt,
     contract_critical_accuracy,
     credit_note_critical_accuracy,
     critical_accuracy,
+    delivery_note_critical_accuracy,
     overall_accuracy,
+    proforma_invoice_critical_accuracy,
+    purchase_order_critical_accuracy,
     quote_critical_accuracy,
     receipt_critical_accuracy,
 )
@@ -665,3 +674,183 @@ def test_credit_note_critical_fields_set():
     assert set(crit.keys()) == set(CREDIT_NOTE_CRITICAL_FIELDS)
     assert crit["credit_number"] == 1.0
     assert "reason" not in crit
+
+
+
+# ====================================================================
+# Purchase Order comparison (v1.4)
+# ====================================================================
+
+
+def _po(po_number: str = "PO-2025-0001", *, net: str = "100.00",
+        vat: str = "22.00", gross: str = "122.00") -> dict:
+    return {
+        "po_number": po_number, "po_date": "2025-03-15",
+        "delivery_date": "2025-04-15",
+        "supplier_name": "Supplier Co.", "supplier_vat_id": "TI12345678",
+        "supplier_address": "Slovenska 1, 1000 Ljubljana",
+        "buyer_name": "Buyer Inc.", "buyer_vat_id": "TI87654321",
+        "buyer_address": "Prešernova 5, 2000 Maribor",
+        "amount_net": net, "amount_vat": vat, "amount_gross": gross,
+        "vat_rate": "22.0", "currency": "EUR",
+        "lines": [
+            {"description": "Widget", "quantity": "10",
+             "unit_price": "10.00", "total": net}
+        ],
+        "terms": "Net 30", "reference": "RAC-2024-0042",
+    }
+
+
+def test_po_perfect_match():
+    p = _po()
+    assert all(v == 1.0 for v in compare_purchase_order(p, p).values())
+
+
+def test_po_number_mismatch():
+    r = compare_purchase_order(_po("PO-1"), _po("PO-2"))
+    assert r["po_number"] == 0.0
+    assert r["supplier_name"] == 1.0
+
+
+def test_po_amount_within_tolerance():
+    r = compare_purchase_order(_po(gross="122.00"), _po(gross="122.01"))
+    assert r["amount_gross"] == 1.0
+
+
+def test_po_amount_outside_tolerance():
+    r = compare_purchase_order(_po(gross="122.00"), _po(gross="122.10"))
+    assert r["amount_gross"] == 0.0
+
+
+def test_po_critical_fields_set():
+    agg = {
+        "po_number": 1.0, "po_date": 0.9,
+        "supplier_name": 1.0, "buyer_name": 1.0,
+        "amount_gross": 0.95, "supplier_address": 0.5,
+    }
+    crit = purchase_order_critical_accuracy(agg)
+    assert set(crit.keys()) == set(PO_CRITICAL_FIELDS)
+    assert crit["po_number"] == 1.0
+    assert "supplier_address" not in crit
+
+
+# ====================================================================
+# Delivery Note comparison (v1.4 – NO PRICES, NO line_total)
+# ====================================================================
+
+
+def _dn(dn_number: str = "DN-2025-0001") -> dict:
+    return {
+        "dn_number": dn_number, "dn_date": "2025-03-15",
+        "delivery_date": "2025-03-16",
+        "vendor_name": "Vendor Co.", "vendor_vat_id": "TI12345678",
+        "vendor_address": "Slovenska 1, 1000 Ljubljana",
+        "customer_name": "Customer Inc.", "customer_vat_id": "TI87654321",
+        "customer_address": "Prešernova 5, 2000 Maribor",
+        "reference": "PO-2025-0042",
+        "lines": [
+            {"description": "Widget", "quantity": "5", "unit": "pcs"},
+        ],
+        "notes": "Handle with care",
+    }
+
+
+def test_dn_perfect_match():
+    d = _dn()
+    assert all(v == 1.0 for v in compare_delivery_note(d, d).values())
+
+
+def test_dn_number_mismatch():
+    r = compare_delivery_note(_dn("DN-1"), _dn("DN-2"))
+    assert r["dn_number"] == 0.0
+    assert r["vendor_name"] == 1.0
+
+
+def test_dn_no_line_total():
+    """DN items have no 'total' – comparator must not include line_total."""
+    r = compare_delivery_note(_dn(), _dn())
+    assert "line_total" not in r
+
+
+def test_dn_no_amount_fields():
+    """DN comparator must not include any amount_* fields."""
+    r = compare_delivery_note(_dn(), _dn())
+    for field in r.keys():
+        assert not field.startswith("amount"), f"Unexpected amount field: {field}"
+
+
+def test_dn_has_line_quantity_and_unit():
+    """DN line comparison uses quantity and unit (instead of total)."""
+    r = compare_delivery_note(_dn(), _dn())
+    assert r["line_quantity"] == 1.0
+    assert r["line_unit"] == 1.0
+    assert r["line_description"] == 1.0
+
+
+def test_dn_line_unit_mismatch():
+    p = _dn()
+    e = _dn()
+    p["lines"] = [{"description": "Widget", "quantity": "5", "unit": "kg"}]
+    r = compare_delivery_note(p, e)
+    assert r["line_unit"] == 0.0
+    assert r["line_description"] == 1.0
+
+
+def test_dn_critical_fields_set():
+    agg = {"dn_number": 1.0, "dn_date": 0.9,
+           "vendor_name": 1.0, "customer_name": 1.0,
+           "notes": 0.5}
+    crit = delivery_note_critical_accuracy(agg)
+    assert set(crit.keys()) == set(DN_CRITICAL_FIELDS)
+    assert "notes" not in crit
+
+
+# ====================================================================
+# Pro-forma Invoice comparison (v1.4)
+# ====================================================================
+
+
+def _pf(pf_number: str = "PF-2025-0001", *, gross: str = "122.00") -> dict:
+    return {
+        "proforma_number": pf_number, "proforma_date": "2025-03-15",
+        "valid_until": "2025-04-15",
+        "vendor_name": "Vendor Co.", "vendor_vat_id": "TI12345678",
+        "vendor_address": "Slovenska 1, 1000 Ljubljana",
+        "vendor_iban": "TI56200001234567891",
+        "customer_name": "Customer Inc.", "customer_vat_id": "TI87654321",
+        "customer_address": "Prešernova 5, 2000 Maribor",
+        "amount_net": "100.00", "amount_vat": "22.00", "amount_gross": gross,
+        "vat_rate": "22.0", "currency": "EUR",
+        "lines": [
+            {"description": "Service", "quantity": "1",
+             "unit_price": "100.00", "total": "100.00"}
+        ],
+        "reference": "RAC-2024-0042",
+        "payment_purpose": "Advance payment",
+        "notes": "Pay before delivery",
+    }
+
+
+def test_pf_perfect_match():
+    p = _pf()
+    assert all(v == 1.0 for v in compare_proforma_invoice(p, p).values())
+
+
+def test_pf_number_mismatch():
+    r = compare_proforma_invoice(_pf("PF-1"), _pf("PF-2"))
+    assert r["proforma_number"] == 0.0
+    assert r["vendor_name"] == 1.0
+
+
+def test_pf_amount_within_tolerance():
+    r = compare_proforma_invoice(_pf(gross="122.00"), _pf(gross="122.01"))
+    assert r["amount_gross"] == 1.0
+
+
+def test_pf_critical_fields_set():
+    agg = {"proforma_number": 1.0, "proforma_date": 0.9,
+           "vendor_name": 1.0, "customer_name": 1.0,
+           "amount_gross": 0.95, "vendor_iban": 0.5}
+    crit = proforma_invoice_critical_accuracy(agg)
+    assert set(crit.keys()) == set(PF_CRITICAL_FIELDS)
+    assert "vendor_iban" not in crit
