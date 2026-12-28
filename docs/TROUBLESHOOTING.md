@@ -1,4 +1,4 @@
-# Troubleshooting – Smart Document Simulator v1.3
+# Troubleshooting – Smart Document Simulator v1.4
 
 Step-by-step. If it doesn't help, send the output of `invoicebot doctor` and the last lines of `logs/smartdoc.log`.
 
@@ -498,9 +498,119 @@ SMARTDOC_OCR__TESSERACT_CMD=/opt/homebrew/bin/tesseract
 
 ---
 
-## 9. – Multi-type troubleshooting
+## 9. Purchase Orders, Delivery Notes, Pro-forma Invoices v1.4
 
-### 9.1 Auto-detection picks the wrong type
+### 9.1 Auto-detection picks "invoice" for a Pro-forma
+
+**Cause:** Pro-forma invoices often contain the word "invoice" → both signals match. Tie-break: invoice wins (safer default).
+
+**Solution:** Use explicit `--doc-type`:
+
+```powershell
+invoicebot process inbox --doc-type proforma_invoice
+```
+
+**Or** check the `doc_type_signals` in the record JSON:
+
+```powershell
+$r = Get-Content processed\<doc_id>.json -Raw | ConvertFrom-Json
+$r.doc_type_signals
+```
+
+Look at `proforma_invoice_signals` vs `invoice_signals`. If they're equal (tie → invoice), pro-forma must have **stronger** signals. In practice, pro-formas should have "PRO-FORMA" / "PROFORMA" in the header (multiple occurrences).
+
+### 9.2 Purchase Order classified as Quote (or vice versa)
+
+**Cause:** Both PO and Quote have `supplier`/`vendor` names and line items.
+
+**Check `doc_type_signals`**:
+- PO has `purchase order`, `PO number`, `buyer`, `supplier`
+- Quote has `quote`, `quotation`, `valid until`, `terms`
+
+**Solution:** Explicit `--doc-type purchase_order` or `--doc-type quote`.
+
+### 9.3 Delivery Note PDF has no prices – is something wrong?
+
+**No, this is by design.** Delivery notes are **logistics documents** – they contain:
+- `dn_number`, `dn_date`, `delivery_date`
+- `vendor_name`, `customer_name`
+- `reference` (PO or invoice number)
+- `lines`: ONLY `description`, `quantity`, `unit`
+- `notes`
+
+**No `amount_net`, `amount_vat`, `amount_gross`, `unit_price`, `total`** – these do not belong on a delivery note. If you need amounts, look at the referenced invoice or PO.
+
+### 9.4 `simulate --doc-type mixed` produces different count than expected
+
+**Cause (v1.4):** `mixed` now cycles through **8 types** (was 5 in v1.3).
+
+**Consequence:**
+- `count=8` → 1 of each type (invoice, contract, quote, receipt, credit_note, purchase_order, delivery_note, proforma_invoice)
+- `count=16` → 2 of each
+- `count=5` → first 5 types (invoice through credit_note); new types NOT included
+
+**Solution:** Use `count=8`, `16`, `24`, ... if you expect all types.
+
+**Migration from v1.3:** if you had tests with `count=10` expecting 5-type cycle, update to `count=16` (8-type cycle).
+
+### 9.5 `--doc-type all` produces fewer than 8 files
+
+**Cause:** `--doc-type all` exports **only types that have records** in `processed/`.
+
+**Check:**
+```powershell
+invoicebot stats
+```
+
+**Solution:** Process documents of all 8 types first, then re-export. Or verify with:
+```powershell
+Get-ChildItem output\*.xlsx | Sort-Object Name
+```
+
+Only the present types produce files.
+
+### 9.6 Purchase Order roles are swapped compared to Quote
+
+**Cause:** Purchase order is issued by a **buyer** to a **supplier**. Quote is issued by a **vendor** to a **customer**. Naming is different on purpose:
+- PO: `buyer_name` (issuer), `supplier_name` (receiver)
+- Quote: `vendor_name` (issuer), `customer_name` (receiver)
+
+**Check in the extracted PO:** `buyer_name` should be the company that ISSUED the PO (the one who wants to buy). `supplier_name` should be the company that RECEIVES it (the one selling goods).
+
+If swapped, the LLM may have misread the roles. Verify the PDF text and adjust the prompt or add explicit `--doc-type`.
+
+### 9.7 `proforma_invoice` validator warning on `valid_until`
+
+**Cause:** `valid_until < proforma_date` – the payment deadline is before the issue date.
+
+**Check:**
+```powershell
+invoicebot show <doc_id>
+```
+
+Look at `validation.warnings`: `"Valid-until date is before pro-forma date"`.
+
+**Solution:** This is a legitimate warning. Either:
+- Fix the extracted data (if it's a model error) – use `review` workflow
+- Or verify the PDF – maybe the "valid until" field was misread
+
+### 9.8 `delivery_note_validator` warning "No line items extracted"
+
+**Cause:** DN should have at least one line (goods delivered).
+
+**Solution:** If the DN really has no lines (e.g. some delivery notes just confirm "delivered as per PO"), you can:
+- Accept it – it will go to `review/` with `confidence 0.90` (still above 0.7 threshold)
+- Or add `--review-threshold 0.95` if you want stricter review
+
+### 9.9 Broken YAML for custom types (v1.5 preview)
+
+Not yet applicable in v1.4 – custom document types are **v1.5 feature**.
+
+---
+
+## 10. – Multi-type troubleshooting
+
+### 10.1 Auto-detection picks the wrong type
 
 **Cause:** The multi-class classifier uses **English keyword signals**. If
 a quote is in Slovenian (e.g. "Ponudba" instead of "Quote"), it might classify
@@ -519,7 +629,7 @@ $r.doc_type_signals
 invoicebot process inbox --doc-type quote
 ```
 
-### 9.2 Receipt export fails (missing sheet)
+### 10.2 Receipt export fails (missing sheet)
 
 **Symptom:** `KeyError: 'Receipt Items'` or similar in GSheets export.
 
@@ -535,7 +645,7 @@ gsheets:
   # worksheet_receipt_items does NOT exist for receipts
 ```
 
-### 9.3 `receipt_number` is null after extraction
+### 10.3 `receipt_number` is null after extraction
 
 **Cause:** The receipt prompt marks `receipt_number` as **REQUIRED**. If the
 LLM returns `null`, the validator treats it as a critical missing field.
@@ -550,7 +660,7 @@ LLM returns `null`, the validator treats it as a critical missing field.
   In that case, the document will go to `review/` (correct behavior).
 - Or add `"receipt_number"` as a visible label to the PDF.
 
-### 9.4 `--doc-type all` produces fewer files than expected
+### 10.4 `--doc-type all` produces fewer files than expected
 
 **Cause:** `--doc-type all` exports **only types that have records** in `processed/`.
 
@@ -558,14 +668,14 @@ LLM returns `null`, the validator treats it as a critical missing field.
 
 **Solution:** Process documents of the missing types first, then re-export.
 
-### 9.5 Mixed benchmark reports `doc_type: ???` for some records
+### 10.5 Mixed benchmark reports `doc_type: ???` for some records
 
 **Cause:** Classifier tie-break picked invoice by default.
 
 **Solution:** This is expected behavior (safe default). Look at `doc_type_signals`
 in the verbose output to understand which signals matched.
 
-### 9.6 v1.2 tests fail after v1.3 upgrade (if you have custom tests)
+### 10.6 v1.2 tests fail after v1.3 upgrade (if you have custom tests)
 
 **Breaking changes to be aware of:**
 
@@ -580,9 +690,9 @@ for code that reads internal structures.
 
 ---
 
-## 10. Benchmark
+## 11. Benchmark
 
-### 10.1 `pytest -m slow` reports `Ollama not available`
+### 11.1 `pytest -m slow` reports `Ollama not available`
 
 This is **expected** if Ollama isn't running or the model isn't loaded. Tests are skipped (skipif).
 
@@ -593,7 +703,7 @@ ollama pull qwen2.5:7b
 pytest -m slow
 ```
 
-### 10.2 Benchmark drops below 90%
+### 11.2 Benchmark drops below 90%
 
 **Possible causes:**
 - Smaller model (e.g. 3B) → use 7B
@@ -605,7 +715,7 @@ pytest -m slow
 
 ---
 
-## 11. What if nothing helps
+## 12. What if nothing helps
 
 1. **Clean everything and start over:**
    ```powershell
