@@ -746,3 +746,231 @@ def test_invalid_doc_type_raises_csv(tmp_path: Path):
     out = tmp_path / "bad.csv"
     with pytest.raises(ValueError, match="Invalid doc_type"):
         export_to_csv([], out, doc_type="bogus")
+
+
+
+# ====================================================================
+# v1.4 – Purchase Order / Delivery Note / Pro-forma Invoice
+# ====================================================================
+
+
+def _purchase_order_record(
+    doc_id: str = "po111",
+    po_number: str = "PO-2025-0001",
+    *,
+    n_lines: int = 2,
+) -> dict:
+    lines = [
+        {"description": f"Widget {i}", "quantity": "10",
+         "unit_price": "10.00", "total": "100.00"}
+        for i in range(1, n_lines + 1)
+    ]
+    return {
+        "stage": "validated",
+        "doc_type": "purchase_order",
+        "method": "digital",
+        "doc_id": doc_id,
+        "source_path": f"inbox/{po_number}.pdf",
+        "extracted_at": "2025-03-15T10:30:00",
+        "invoice": None, "contract": None, "quote": None,
+        "receipt": None, "credit_note": None,
+        "delivery_note": None, "proforma_invoice": None,
+        "purchase_order": {
+            "po_number": po_number,
+            "po_date": "2025-03-15",
+            "delivery_date": "2025-04-15",
+            "supplier_name": "Supplier Co.",
+            "supplier_vat_id": "TI12345678",
+            "supplier_address": "Slovenska 1, 1000 Ljubljana",
+            "buyer_name": "Buyer Inc.",
+            "buyer_vat_id": "TI87654321",
+            "buyer_address": "Prešernova 5, 2000 Maribor",
+            "amount_net": f"{100.0 * n_lines:.2f}",
+            "amount_vat": "22.00",
+            "amount_gross": "122.00",
+            "vat_rate": "22.0",
+            "currency": "EUR",
+            "lines": lines,
+            "terms": "Net 30",
+            "reference": "RAC-2024-0042",
+        },
+        "llm": {"model": "qwen2.5:7b", "prompt_version": "purchase_order_v1.0",
+                "temperature": 0.0, "retries": 0, "fallback_used": False,
+                "duration_ms": 1000, "raw_response": "{}"},
+        "validation": {"confidence": 1.0, "warnings": [],
+                       "needs_review": False, "critical_missing": []},
+    }
+
+
+def _delivery_note_record(
+    doc_id: str = "dn111",
+    dn_number: str = "DN-2025-0001",
+    *,
+    n_lines: int = 2,
+) -> dict:
+    lines = [
+        {"description": f"Widget {i}", "quantity": "5", "unit": "pcs"}
+        for i in range(1, n_lines + 1)
+    ]
+    return {
+        "stage": "validated",
+        "doc_type": "delivery_note",
+        "method": "digital",
+        "doc_id": doc_id,
+        "source_path": f"inbox/{dn_number}.pdf",
+        "extracted_at": "2025-03-15T10:30:00",
+        "invoice": None, "contract": None, "quote": None,
+        "receipt": None, "credit_note": None,
+        "purchase_order": None, "proforma_invoice": None,
+        "delivery_note": {
+            "dn_number": dn_number,
+            "dn_date": "2025-03-15",
+            "delivery_date": "2025-03-16",
+            "vendor_name": "Vendor Co.",
+            "vendor_vat_id": "TI12345678",
+            "vendor_address": "Slovenska 1, 1000 Ljubljana",
+            "customer_name": "Customer Inc.",
+            "customer_vat_id": "TI87654321",
+            "customer_address": "Prešernova 5, 2000 Maribor",
+            "reference": "PO-2025-0042",
+            "lines": lines,
+            "notes": "Handle with care",
+        },
+        "llm": {"model": "qwen2.5:7b", "prompt_version": "delivery_note_v1.0",
+                "temperature": 0.0, "retries": 0, "fallback_used": False,
+                "duration_ms": 1000, "raw_response": "{}"},
+        "validation": {"confidence": 1.0, "warnings": [],
+                       "needs_review": False, "critical_missing": []},
+    }
+
+
+def _proforma_invoice_record(
+    doc_id: str = "pf111",
+    pf_number: str = "PF-2025-0001",
+    *,
+    n_lines: int = 2,
+) -> dict:
+    lines = [
+        {"description": f"Service {i}", "quantity": "1",
+         "unit_price": "50.00", "total": "50.00"}
+        for i in range(1, n_lines + 1)
+    ]
+    return {
+        "stage": "validated",
+        "doc_type": "proforma_invoice",
+        "method": "digital",
+        "doc_id": doc_id,
+        "source_path": f"inbox/{pf_number}.pdf",
+        "extracted_at": "2025-03-15T10:30:00",
+        "invoice": None, "contract": None, "quote": None,
+        "receipt": None, "credit_note": None,
+        "purchase_order": None, "delivery_note": None,
+        "proforma_invoice": {
+            "proforma_number": pf_number,
+            "proforma_date": "2025-03-15",
+            "valid_until": "2025-04-15",
+            "vendor_name": "Vendor Co.",
+            "vendor_vat_id": "TI12345678",
+            "vendor_address": "Slovenska 1, 1000 Ljubljana",
+            "vendor_iban": "TI56200001234567891",
+            "customer_name": "Customer Inc.",
+            "customer_vat_id": "TI87654321",
+            "customer_address": "Prešernova 5, 2000 Maribor",
+            "amount_net": f"{50.0 * n_lines:.2f}",
+            "amount_vat": "22.00",
+            "amount_gross": "122.00",
+            "vat_rate": "22.0",
+            "currency": "EUR",
+            "lines": lines,
+            "reference": "RAC-2024-0042",
+            "payment_purpose": "Advance payment",
+            "notes": "Pay before delivery",
+        },
+        "llm": {"model": "qwen2.5:7b", "prompt_version": "proforma_invoice_v1.0",
+                "temperature": 0.0, "retries": 0, "fallback_used": False,
+                "duration_ms": 1000, "raw_response": "{}"},
+        "validation": {"confidence": 1.0, "warnings": [],
+                       "needs_review": False, "critical_missing": []},
+    }
+
+
+def test_excel_purchase_order_two_sheets(tmp_path: Path):
+    out = tmp_path / "pos.xlsx"
+    export_to_excel([_purchase_order_record()], out, doc_type="purchase_order")
+    wb = load_workbook(out)
+    assert set(wb.sheetnames) == {"Purchase Orders", "PO Items"}
+    assert wb["Purchase Orders"].max_row == 2
+    assert wb["PO Items"].max_row == 3
+
+
+def test_excel_delivery_note_two_sheets(tmp_path: Path):
+    out = tmp_path / "dns.xlsx"
+    export_to_excel([_delivery_note_record()], out, doc_type="delivery_note")
+    wb = load_workbook(out)
+    assert set(wb.sheetnames) == {"Delivery Notes", "DN Items"}
+    assert wb["Delivery Notes"].max_row == 2
+    assert wb["DN Items"].max_row == 3
+
+
+def test_excel_delivery_note_items_no_prices(tmp_path: Path):
+    """DN Items sheet must NOT have unit_price or total columns."""
+    out = tmp_path / "dns.xlsx"
+    export_to_excel([_delivery_note_record()], out, doc_type="delivery_note")
+    wb = load_workbook(out)
+    headers = [c.value for c in wb["DN Items"][1]]
+    assert headers == ["doc_id", "dn_number", "line_no",
+                       "description", "quantity", "unit"]
+    assert "unit_price" not in headers
+    assert "total" not in headers
+
+
+def test_excel_delivery_note_header_no_amounts(tmp_path: Path):
+    """Delivery Notes sheet must NOT have amount_* columns."""
+    out = tmp_path / "dns.xlsx"
+    export_to_excel([_delivery_note_record()], out, doc_type="delivery_note")
+    wb = load_workbook(out)
+    headers = [c.value for c in wb["Delivery Notes"][1]]
+    for bad in ("amount_net", "amount_vat", "amount_gross", "vat_rate", "currency"):
+        assert bad not in headers
+
+
+def test_excel_proforma_invoice_two_sheets(tmp_path: Path):
+    out = tmp_path / "pfs.xlsx"
+    export_to_excel([_proforma_invoice_record()], out, doc_type="proforma_invoice")
+    wb = load_workbook(out)
+    assert set(wb.sheetnames) == {"Pro-forma Invoices", "PF Items"}
+    assert wb["Pro-forma Invoices"].max_row == 2
+    assert wb["PF Items"].max_row == 3
+
+
+def test_csv_purchase_order(tmp_path: Path):
+    out = tmp_path / "pos.csv"
+    export_to_csv([_purchase_order_record()], out, doc_type="purchase_order")
+    with out.open(encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f, delimiter=";"))
+    assert len(rows) == 1
+    assert rows[0]["po_number"] == "PO-2025-0001"
+    assert "lines_json" in rows[0]
+
+
+def test_csv_delivery_note(tmp_path: Path):
+    out = tmp_path / "dns.csv"
+    export_to_csv([_delivery_note_record()], out, doc_type="delivery_note")
+    with out.open(encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f, delimiter=";"))
+    assert len(rows) == 1
+    assert rows[0]["dn_number"] == "DN-2025-0001"
+    assert "amount_gross" not in rows[0]
+    # DN lines serialized – should not contain price info
+    lines = json.loads(rows[0]["lines_json"])
+    assert all("unit_price" not in line and "total" not in line for line in lines)
+
+
+def test_csv_proforma_invoice(tmp_path: Path):
+    out = tmp_path / "pfs.csv"
+    export_to_csv([_proforma_invoice_record()], out, doc_type="proforma_invoice")
+    with out.open(encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f, delimiter=";"))
+    assert len(rows) == 1
+    assert rows[0]["proforma_number"] == "PF-2025-0001"
+    assert rows[0]["payment_purpose"] == "Advance payment"
