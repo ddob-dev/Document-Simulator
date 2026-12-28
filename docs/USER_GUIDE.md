@@ -1,4 +1,4 @@
-# User Guide – Smart Document Simulator v1.3
+# User Guide – Smart Document Simulator v1.4
 
 For **accountants and administrators**. No technical knowledge required.
 
@@ -238,15 +238,107 @@ invoice and give a reason.
 
 ---
 
+## Purchase Orders (v1.4)
+
+SmartDoc can extract purchase orders (POs) – B2B documents issued by a
+**buyer** to a **supplier**. Similar to quotes, but the roles are reversed.
+
+```powershell
+# Auto-detect works – drop POs in inbox and run process
+.\run.ps1 process inbox
+
+# Or explicit
+.\run.ps1 process inbox --doc-type purchase_order
+
+# Export POs to Excel
+.\run.ps1 export --doc-type purchase_order
+```
+
+**What's extracted:**
+- `po_number`, `po_date`, `delivery_date` (requested delivery date)
+- **Buyer** (issuer of the PO): `buyer_name`, `buyer_vat_id`, `buyer_address`
+- **Supplier** (receiver): `supplier_name`, `supplier_vat_id`, `supplier_address`
+- Amounts (net, VAT, gross, VAT rate, currency)
+- Line items
+- `terms` (Net 30, FOB destination, etc.)
+- `reference` (internal reference, if any)
+
+**⚠ Roles note:** Unlike quotes (where vendor issues, customer receives),
+in a PO the **buyer issues** and **supplier receives**. This mirrors real
+B2B purchasing.
+
+---
+
+## Delivery Notes (v1.4) – logistics, NO prices
+
+Delivery notes are **logistics documents** confirming goods shipment.
+They have **no prices** – only what was delivered, how much, and in what units.
+
+```powershell
+.\run.ps1 process inbox --doc-type delivery_note
+.\run.ps1 export --doc-type delivery_note
+```
+
+**What's extracted:**
+- `dn_number`, `dn_date`, `delivery_date`
+- `vendor_name` (who ships), `customer_name` (who receives)
+- `reference` (PO or invoice number this delivery is for)
+- `lines`: each has ONLY `description`, `quantity`, `unit` (pcs, kg, box, ...)
+- `notes` (shipping instructions)
+
+**No prices:** Delivery notes are logistics – not invoices. SmartDoc
+deliberately does NOT extract `amount_net`, `amount_vat`, `amount_gross`,
+or line prices. If you need amounts, look at the referenced invoice/PO.
+
+**Export format:** `Delivery Notes` + `DN Items` (6 columns only – description, quantity, unit).
+
+---
+
+## Pro-forma Invoices (v1.4)
+
+Pro-forma invoices are **pre-invoice payment requests** – issued before
+goods/services are delivered. Similar to regular invoices but with a
+validity date and payment purpose.
+
+```powershell
+.\run.ps1 process inbox --doc-type proforma_invoice
+.\run.ps1 export --doc-type proforma_invoice
+```
+
+**What's extracted:**
+- `proforma_number`, `proforma_date`, `valid_until` (payment deadline)
+- Vendor (issuer) with IBAN
+- Customer (recipient)
+- Amounts (net, VAT, gross, VAT rate, currency)
+- Line items
+- `reference`, `payment_purpose`, `notes`
+
+**Difference from Invoice:**
+- `proforma_number` (not `invoice_number`)
+- `valid_until` (payment deadline)
+- `payment_purpose` (explicit purpose text)
+
+**Export format:** `Pro-forma Invoices` + `PF Items` (same structure as invoices).
+
+---
+
 ## Multi-class auto-detection (v1.3)
 
-Since v1.3, SmartDoc auto-detects all **5 document types**:
+Since v1.4, SmartDoc auto-detects all **8 document types**:
 
 ```
 invoice → contract → quote → receipt → credit_note
+       → purchase_order → delivery_note → proforma_invoice
 ```
 
-**Tie-break priority** (when signals are equal): invoice > contract > quote > receipt > credit_note.
+**Tie-break priority** (when signals are equal):
+invoice > contract > quote > receipt > credit_note > purchase_order > delivery_note > proforma_invoice.
+
+**Note on pro-forma vs invoice:** if a pro-forma PDF says "Pro-forma invoice"
+AND also contains "Invoice", both signals match. Since invoice wins the tie-break
+(safer default), pro-formas must have **stronger** pro-forma signals (multiple
+occurrences of "pro-forma", "proforma") to be classified correctly. In practice,
+pro-formas explicitly say "PRO-FORMA" in the header, which gives them a clear edge.
 
 **When auto-detection fails** (e.g. Slovenian-language quotes without English
 keywords), use explicit `--doc-type`:
