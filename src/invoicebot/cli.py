@@ -51,20 +51,29 @@ from invoicebot.utils import (
     CONTRACT_CRITICAL_FIELDS,
     CREDIT_NOTE_CRITICAL_FIELDS,
     CRITICAL_FIELDS,
+    DN_CRITICAL_FIELDS,
+    PF_CRITICAL_FIELDS,
+    PO_CRITICAL_FIELDS,
     QUOTE_CRITICAL_FIELDS,
     RECEIPT_CRITICAL_FIELDS,
     aggregate_accuracy,
     compare_contract,
     compare_credit_note,
+    compare_delivery_note,
     compare_invoice,
+    compare_proforma_invoice,
+    compare_purchase_order,
     compare_quote,
     compare_receipt,
     contract_critical_accuracy,
     credit_note_critical_accuracy,
     critical_accuracy,
+    delivery_note_critical_accuracy,
     doc_id_from_path,
     ensure_dir,
     overall_accuracy,
+    proforma_invoice_critical_accuracy,
+    purchase_order_critical_accuracy,
     quote_critical_accuracy,
     receipt_critical_accuracy,
 )
@@ -157,6 +166,9 @@ _COMPARE_FN_BY_TYPE = {
     "quote": compare_quote,
     "receipt": compare_receipt,
     "credit_note": compare_credit_note,
+    "purchase_order": compare_purchase_order,
+    "delivery_note": compare_delivery_note,
+    "proforma_invoice": compare_proforma_invoice,
 }
 
 _CRITICAL_FN_BY_TYPE = {
@@ -165,6 +177,9 @@ _CRITICAL_FN_BY_TYPE = {
     "quote": quote_critical_accuracy,
     "receipt": receipt_critical_accuracy,
     "credit_note": credit_note_critical_accuracy,
+    "purchase_order": purchase_order_critical_accuracy,
+    "delivery_note": delivery_note_critical_accuracy,
+    "proforma_invoice": proforma_invoice_critical_accuracy,
 }
 
 _CRITICAL_SET_BY_TYPE = {
@@ -173,6 +188,9 @@ _CRITICAL_SET_BY_TYPE = {
     "quote": set(QUOTE_CRITICAL_FIELDS),
     "receipt": set(RECEIPT_CRITICAL_FIELDS),
     "credit_note": set(CREDIT_NOTE_CRITICAL_FIELDS),
+    "purchase_order": set(PO_CRITICAL_FIELDS),
+    "delivery_note": set(DN_CRITICAL_FIELDS),
+    "proforma_invoice": set(PF_CRITICAL_FIELDS),
 }
 
 # PDF prefix → expected doc type (for benchmark validation)
@@ -182,6 +200,9 @@ _PREFIX_TO_DOCTYPE = {
     "QTE": "quote",
     "RCP": "receipt",
     "CRN": "credit_note",
+    "PO": "purchase_order",
+    "DN": "delivery_note",
+    "PF": "proforma_invoice",
 }
 
 
