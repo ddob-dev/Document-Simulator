@@ -10,17 +10,17 @@
 
 ---
 
-## > Features (v1.3)
+## > Features (v1.4)
 
 -  **PDF reading** – digital (pypdf) and scanned (Tesseract OCR, `slv+eng`)
--  **Five document types** – invoices, contracts, **quotes**, **receipts**, **credit notes** (auto-detected or explicit)
+-  **Eight document types** – invoices, contracts, quotes, receipts, credit notes, **purchase orders**, **delivery notes**, **pro-forma invoices** (auto-detected or explicit)
 -  **LLM extraction** – Qwen 2.5 7B via Ollama, structured JSON with Pydantic schema per doc type
 -  **Validation** – business rules per doc type, confidence score, automatic review routing
--  **Review workflow** – low-confidence documents go to `review/`, manual approve/reject (5-type aware)
+-  **Review workflow** – low-confidence documents go to `review/`, manual approve/reject (8-type aware)
 -  **Export** – Excel (2 sheets per type, or 1 for receipts), CSV, **or Google Sheets** (live)
 -  **IMAP fetch** – download PDF attachments from a Gmail/IMAP inbox into `inbox/` (idempotent, filterable)
--  **Benchmark** – field-by-field accuracy for any type, or 5-type mixed with classifier accuracy
--  **Simulator** – generate all 5 document types with fictional `TI` country code, plus ground-truth JSON
+-  **Benchmark** – field-by-field accuracy for any type, or 8-type mixed with classifier accuracy
+-  **Simulator** – generate all 8 document types with fictional `TI` country code, plus ground-truth JSON
 -  **Cross-platform** – Windows, Linux, macOS (with `run.ps1` / `run.sh`)
 -  **CLI overrides** – `--model`, `--temperature`, `--prompt-version`, `--lang`
 -  **Privacy** – everything local by default, no external calls; IMAP/GSheets are explicit opt-ins
@@ -107,7 +107,10 @@ invoicebot simulate --count 10 --doc-type contract                  # contracts 
 invoicebot simulate --count 10 --doc-type quote                     # quotes only
 invoicebot simulate --count 10 --doc-type receipt                   # receipts only
 invoicebot simulate --count 10 --doc-type credit_note               # credit notes only
-invoicebot simulate --count 25 --doc-type mixed --seed 42           # 5-type cycle (inv→con→qte→rcp→crn)
+invoicebot simulate --count 10 --doc-type purchase_order            # purchase orders only
+invoicebot simulate --count 10 --doc-type delivery_note             # delivery notes only
+invoicebot simulate --count 10 --doc-type proforma_invoice          # pro-forma invoices only
+invoicebot simulate --count 40 --doc-type mixed --seed 42           # 8-type cycle (inv→con→qte→rcp→crn→po→dn→pf)
 ```
 
 ### Processing
@@ -122,6 +125,9 @@ invoicebot process inbox --doc-type contract
 invoicebot process inbox --doc-type quote
 invoicebot process inbox --doc-type receipt
 invoicebot process inbox --doc-type credit_note
+invoicebot process inbox --doc-type purchase_order
+invoicebot process inbox --doc-type delivery_note
+invoicebot process inbox --doc-type proforma_invoice
 
 # Only first 5 (fast testing)
 invoicebot process inbox --limit 5
@@ -197,7 +203,10 @@ invoicebot export --doc-type contract              # contracts only
 invoicebot export --doc-type quote                 # quotes only
 invoicebot export --doc-type receipt               # receipts only
 invoicebot export --doc-type credit_note           # credit notes only
-invoicebot export --doc-type all                   # all 5 types (separate files per type)
+invoicebot export --doc-type purchase_order        # purchase orders only
+invoicebot export --doc-type delivery_note         # delivery notes only
+invoicebot export --doc-type proforma_invoice      # pro-forma invoices only
+invoicebot export --doc-type all                   # all 8 types (separate files per type)
 invoicebot export --include-review                 # + review/ documents
 invoicebot export --name my_export --out C:\temp   # custom name/path
 ```
@@ -448,13 +457,24 @@ For 50 PDFs: **~10–20 min** (CPU) or **~1–2 min** (GPU).
 - Invoice benchmark: **94.4 %**
 - Mixed benchmark: **~98 %**
 
-###  v1.3 (current) – "Complete Document Set"
-- **5 document types** – invoice, contract, **quote**, **receipt**, **credit note**
+###  v1.3 – "Complete Document Set"
+- **5 document types** – invoice, contract, quote, receipt, credit note
 - **Multi-class auto-detection** – 5 types with tie-break priority
 - **Unified extraction** – single `extract_document()` interface
 - **Config-driven exporters** – Excel, CSV, GSheets for all 5 types
 - **Benchmark for all 5 types** – per-type and 5-type mixed
-- **Demo updated** for v1.3 features
+
+###  v1.4 (current) – "Business Document Flow"
+- **8 document types** – adds **purchase orders**, **delivery notes**, **pro-forma invoices**
+- **8-type multi-class auto-detection**
+- **Delivery notes** – logistics-only, no prices by design
+- **Purchase orders** – buyer/supplier roles reversed vs. quotes
+- **Pro-forma invoices** – pre-invoice payment requests
+- **Config-driven exporters** – Excel, CSV, GSheets for all 8 types
+- **Benchmark for all 8 types** – per-type and 8-type mixed
+
+###  v1.5 (planned)
+- **Custom document types** – YAML-defined user types (meta-feature)
 
 ###  v2.0 (planned)
 - Web UI (FastAPI + React)
