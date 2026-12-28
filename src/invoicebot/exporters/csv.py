@@ -70,6 +70,42 @@ CREDIT_NOTE_CSV_FIELDS: list[str] = [
     "confidence", "needs_review", "warnings", "model", "prompt_version",
 ]
 
+# ---------------------------------------------------------------- purchase order CSV
+
+PURCHASE_ORDER_CSV_FIELDS: list[str] = [
+    "doc_id", "source_file", "processed_at",
+    "po_number", "po_date", "delivery_date",
+    "supplier_name", "supplier_vat_id", "supplier_address",
+    "buyer_name", "buyer_vat_id", "buyer_address",
+    "amount_net", "amount_vat", "amount_gross", "vat_rate",
+    "currency", "lines_count", "lines_json", "terms", "reference",
+    "confidence", "needs_review", "warnings", "model", "prompt_version",
+]
+
+# ---------------------------------------------------------------- delivery note CSV
+
+DELIVERY_NOTE_CSV_FIELDS: list[str] = [
+    "doc_id", "source_file", "processed_at",
+    "dn_number", "dn_date", "delivery_date",
+    "vendor_name", "vendor_vat_id", "vendor_address",
+    "customer_name", "customer_vat_id", "customer_address",
+    "reference", "lines_count", "lines_json", "notes",
+    "confidence", "needs_review", "warnings", "model", "prompt_version",
+]
+
+# ---------------------------------------------------------------- proforma invoice CSV
+
+PROFORMA_INVOICE_CSV_FIELDS: list[str] = [
+    "doc_id", "source_file", "processed_at",
+    "proforma_number", "proforma_date", "valid_until",
+    "vendor_name", "vendor_vat_id", "vendor_address", "vendor_iban",
+    "customer_name", "customer_vat_id", "customer_address",
+    "amount_net", "amount_vat", "amount_gross", "vat_rate",
+    "currency", "lines_count", "lines_json",
+    "reference", "payment_purpose", "notes",
+    "confidence", "needs_review", "warnings", "model", "prompt_version",
+]
+
 
 # ---------------------------------------------------------------- row builders
 
@@ -210,6 +246,84 @@ def _credit_note_row(record: dict) -> dict:
     return row
 
 
+
+def _purchase_order_row(record: dict) -> dict:
+    po = record.get("purchase_order", {}) or {}
+    lines = po.get("lines") or []
+    row = _common_meta(record)
+    row.update({
+        "po_number":        po.get("po_number", ""),
+        "po_date":          po.get("po_date", ""),
+        "delivery_date":    po.get("delivery_date", "") or "",
+        "supplier_name":    po.get("supplier_name", ""),
+        "supplier_vat_id":  po.get("supplier_vat_id", "") or "",
+        "supplier_address": po.get("supplier_address", "") or "",
+        "buyer_name":       po.get("buyer_name", ""),
+        "buyer_vat_id":     po.get("buyer_vat_id", "") or "",
+        "buyer_address":    po.get("buyer_address", "") or "",
+        "amount_net":       po.get("amount_net", ""),
+        "amount_vat":       po.get("amount_vat", ""),
+        "amount_gross":     po.get("amount_gross", ""),
+        "vat_rate":         po.get("vat_rate", "") if po.get("vat_rate") is not None else "",
+        "currency":         po.get("currency", "EUR"),
+        "lines_count":      len(lines),
+        "lines_json":       json.dumps(lines, ensure_ascii=False, separators=(",", ":")),
+        "terms":            po.get("terms", "") or "",
+        "reference":        po.get("reference", "") or "",
+    })
+    return row
+
+
+def _delivery_note_row(record: dict) -> dict:
+    dn = record.get("delivery_note", {}) or {}
+    lines = dn.get("lines") or []
+    row = _common_meta(record)
+    row.update({
+        "dn_number":        dn.get("dn_number", ""),
+        "dn_date":          dn.get("dn_date", ""),
+        "delivery_date":    dn.get("delivery_date", "") or "",
+        "vendor_name":      dn.get("vendor_name", ""),
+        "vendor_vat_id":    dn.get("vendor_vat_id", "") or "",
+        "vendor_address":   dn.get("vendor_address", "") or "",
+        "customer_name":    dn.get("customer_name", ""),
+        "customer_vat_id":  dn.get("customer_vat_id", "") or "",
+        "customer_address": dn.get("customer_address", "") or "",
+        "reference":        dn.get("reference", "") or "",
+        "lines_count":      len(lines),
+        "lines_json":       json.dumps(lines, ensure_ascii=False, separators=(",", ":")),
+        "notes":            dn.get("notes", "") or "",
+    })
+    return row
+
+
+def _proforma_invoice_row(record: dict) -> dict:
+    pf = record.get("proforma_invoice", {}) or {}
+    lines = pf.get("lines") or []
+    row = _common_meta(record)
+    row.update({
+        "proforma_number":  pf.get("proforma_number", ""),
+        "proforma_date":    pf.get("proforma_date", ""),
+        "valid_until":      pf.get("valid_until", "") or "",
+        "vendor_name":      pf.get("vendor_name", ""),
+        "vendor_vat_id":    pf.get("vendor_vat_id", "") or "",
+        "vendor_address":   pf.get("vendor_address", "") or "",
+        "vendor_iban":      pf.get("vendor_iban", "") or "",
+        "customer_name":    pf.get("customer_name", ""),
+        "customer_vat_id":  pf.get("customer_vat_id", "") or "",
+        "customer_address": pf.get("customer_address", "") or "",
+        "amount_net":       pf.get("amount_net", ""),
+        "amount_vat":       pf.get("amount_vat", ""),
+        "amount_gross":     pf.get("amount_gross", ""),
+        "vat_rate":         pf.get("vat_rate", "") if pf.get("vat_rate") is not None else "",
+        "currency":         pf.get("currency", "EUR"),
+        "lines_count":      len(lines),
+        "lines_json":       json.dumps(lines, ensure_ascii=False, separators=(",", ":")),
+        "reference":        pf.get("reference", "") or "",
+        "payment_purpose":  pf.get("payment_purpose", "") or "",
+        "notes":            pf.get("notes", "") or "",
+    })
+    return row
+
 # ---------------------------------------------------------------- config
 
 _CSV_CONFIG: dict[str, dict] = {
@@ -218,6 +332,9 @@ _CSV_CONFIG: dict[str, dict] = {
     "quote":       {"fields": QUOTE_CSV_FIELDS,       "row_builder": _quote_row,       "payload_key": "quote"},
     "receipt":     {"fields": RECEIPT_CSV_FIELDS,     "row_builder": _receipt_row,     "payload_key": "receipt"},
     "credit_note": {"fields": CREDIT_NOTE_CSV_FIELDS, "row_builder": _credit_note_row, "payload_key": "credit_note"},
+    "purchase_order":   {"fields": PURCHASE_ORDER_CSV_FIELDS,   "row_builder": _purchase_order_row,   "payload_key": "purchase_order"},
+    "delivery_note":    {"fields": DELIVERY_NOTE_CSV_FIELDS,    "row_builder": _delivery_note_row,    "payload_key": "delivery_note"},
+    "proforma_invoice": {"fields": PROFORMA_INVOICE_CSV_FIELDS, "row_builder": _proforma_invoice_row, "payload_key": "proforma_invoice"},
 }
 
 _VALID_DOC_TYPES = tuple(_CSV_CONFIG.keys())
