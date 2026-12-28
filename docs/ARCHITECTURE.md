@@ -1,4 +1,4 @@
-# Architecture – Smart Document Simulator v1.3
+# Architecture – Smart Document Simulator v1.4
 
 Technical overview. 
 
@@ -57,6 +57,9 @@ src/invoicebot/
 │   ├── quote.py            # Quote, QuoteLine          ← v1.3
 │   ├── receipt.py          # Receipt                   ← v1.3
 │   ├── credit_note.py      # CreditNote, CreditLine    ← v1.3
+│   ├── purchase_order.py   # PurchaseOrder, POLine     ← v1.4
+│   ├── delivery_note.py    # DeliveryNote, DNLine      ← v1.4 (NO prices)
+│   ├── proforma_invoice.py # ProformaInvoice, PFLine   ← v1.4
 │   └── record.py           # ExtractionRecord (audit)
 ├── fetchers/               # ← v1.1
 │   └── imap_fetcher.py
@@ -64,13 +67,16 @@ src/invoicebot/
 │   ├── pdf_text.py         # pypdf
 │   ├── ocr.py              # Tesseract + Poppler
 │   ├── llm_extractor.py    # LangChain + Ollama (invoice + contract)
-│   └── doc_classifier.py   # ← v1.2: invoice vs contract heuristic
+│   └── doc_classifier.py   # multi-class (8 types)      ← v1.4
 ├── validators/
 │   ├── invoice_validator.py
 │   ├── contract_validator.py
 │   ├── quote_validator.py       # ← v1.3
 │   ├── receipt_validator.py     # ← v1.3
-│   └── credit_note_validator.py # ← v1.3
+│   ├── credit_note_validator.py # ← v1.3
+│   ├── purchase_order_validator.py    # ← v1.4
+│   ├── delivery_note_validator.py     # ← v1.4 (no amounts)
+│   └── proforma_invoice_validator.py  # ← v1.4
 ├── exporters/
 │   ├── _common.py          # 5 field sets
 │   ├── excel.py            # config-driven (5 types)
@@ -85,7 +91,10 @@ src/invoicebot/
 │   ├── validators.py       # Fictional TI VAT (mod 11) & IBAN (mod 97)
 │   ├── quote_templates.py           # ← v1.3
 │   ├── receipt_templates.py         # ← v1.3
-│   └── credit_note_templates.py     # ← v1.3
+│   ├── credit_note_templates.py     # ← v1.3
+│   ├── purchase_order_templates.py  # ← v1.4
+│   ├── delivery_note_templates.py   # ← v1.4
+│   ├── proforma_invoice_templates.py # ← v1.4
 │   ├── fonts.py            # TTF discovery
 │   └── manifest.py         # manifest.json
 └── utils/
@@ -223,6 +232,12 @@ All three are **local** and checked by `invoicebot doctor`.
 | 28 | **Multi-class classifier – tie-break priority** | invoice > contract > quote > receipt > credit_note (most common first); all-zero → invoice |
 | 29 | **Unified `extract_document()` interface** | Consolidates ~250 lines of duplicated code; keeps `extract_invoice` / `extract_contract` as thin wrappers for back-compat |
 | 30 | **Config-driven exporters** | `_EXCEL_CONFIG`, `_CSV_CONFIG`, `_GSHEETS_CONFIG` dicts – adding a 6th doc type is a config entry, not new code |
+| 31 | **Delivery Note – NO prices by design** | DN is a logistics document (what/when/how many), not a financial one; no `amount_net/vat/gross`, no line prices |
+| 32 | **DNLine = description/quantity/unit only** | Consistent with §31 – prices belong on invoices/POs; DN items export has 6 columns only |
+| 33 | **DN validator has no amount rules** | No `amount_sum`, no `line_sum`, no `vat_rate` check; only critical fields + lines non-empty + date order + VAT ID |
+| 34 | **PO buyer/supplier roles reversed vs Quote** | PO is issued by the **buyer** to a supplier (quote is the reverse) – prompt clarifies roles; `buyer_name` ≠ `vendor_name` naming |
+| 35 | **Pro-forma tie-break: invoice wins** | Pro-formas often contain the word "invoice" → ties with invoice → invoice wins (safer); pro-formas must have stronger pro-forma signals ("PRO-FORMA" header) |
+| 36 | **8-type mixed cycle order** | invoice → contract → quote → receipt → credit_note → purchase_order → delivery_note → proforma_invoice (frequency order for business docs) |
 
 ---
 
