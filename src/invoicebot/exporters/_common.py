@@ -536,3 +536,290 @@ def build_credit_note_item_rows(record: dict) -> list[list[Any]]:
             to_float(line.get("total")),
         ])
     return rows
+
+
+
+# ====================================================================
+# Purchase Order field definitions (v1.4)
+# ====================================================================
+
+PURCHASE_ORDER_HEADER_FIELDS: list[tuple[str, str]] = [
+    ("doc_id", "doc_id"),
+    ("source_file", "source_file"),
+    ("processed_at", "processed_at"),
+    ("po_number", "po_number"),
+    ("po_date", "po_date"),
+    ("delivery_date", "delivery_date"),
+    ("supplier_name", "supplier_name"),
+    ("supplier_vat_id", "supplier_vat_id"),
+    ("supplier_address", "supplier_address"),
+    ("buyer_name", "buyer_name"),
+    ("buyer_vat_id", "buyer_vat_id"),
+    ("buyer_address", "buyer_address"),
+    ("amount_net", "amount_net"),
+    ("amount_vat", "amount_vat"),
+    ("amount_gross", "amount_gross"),
+    ("vat_rate", "vat_rate"),
+    ("currency", "currency"),
+    ("lines_count", "lines_count"),
+    ("terms", "terms"),
+    ("reference", "reference"),
+    ("confidence", "confidence"),
+    ("needs_review", "needs_review"),
+    ("warnings", "warnings"),
+    ("model", "model"),
+    ("prompt_version", "prompt_version"),
+]
+
+PURCHASE_ORDER_HEADER_LABELS: list[str] = [
+    label for _, label in PURCHASE_ORDER_HEADER_FIELDS
+]
+
+PURCHASE_ORDER_ITEM_FIELDS: list[str] = [
+    "doc_id", "po_number", "line_no",
+    "description", "quantity", "unit_price", "total",
+]
+
+
+def build_purchase_order_header_row(record: dict) -> list[Any]:
+    """Build one row for the Purchase Orders sheet."""
+    po = record.get("purchase_order") or {}
+    validation = record.get("validation") or {}
+    llm = record.get("llm") or {}
+    doc_id = record.get("doc_id", "")
+
+    row: list[Any] = []
+    for _, field in PURCHASE_ORDER_HEADER_FIELDS:
+        if field == "doc_id":
+            row.append(doc_id)
+        elif field == "source_file":
+            row.append(basename(record.get("source_path")))
+        elif field == "processed_at":
+            row.append(to_datetime(record.get("extracted_at")))
+        elif field in ("po_date", "delivery_date"):
+            row.append(to_date(po.get(field)))
+        elif field in ("amount_net", "amount_vat", "amount_gross", "vat_rate"):
+            row.append(to_float(po.get(field)))
+        elif field == "lines_count":
+            row.append(len(po.get("lines") or []))
+        elif field == "confidence":
+            row.append(to_float(validation.get("confidence")))
+        elif field == "needs_review":
+            row.append(bool(validation.get("needs_review", False)))
+        elif field == "warnings":
+            row.append(join_warnings(validation.get("warnings")))
+        elif field == "model":
+            row.append(llm.get("model", ""))
+        elif field == "prompt_version":
+            row.append(llm.get("prompt_version", ""))
+        else:
+            row.append(po.get(field))
+    return row
+
+
+def build_purchase_order_item_rows(record: dict) -> list[list[Any]]:
+    """Build 0..N rows for the PO Items sheet."""
+    po = record.get("purchase_order") or {}
+    doc_id = record.get("doc_id", "")
+    po_number = po.get("po_number", "")
+    rows: list[list[Any]] = []
+    for idx, line in enumerate(po.get("lines") or [], start=1):
+        rows.append([
+            doc_id,
+            po_number,
+            idx,
+            line.get("description", ""),
+            to_float(line.get("quantity")),
+            to_float(line.get("unit_price")),
+            to_float(line.get("total")),
+        ])
+    return rows
+
+
+# ====================================================================
+# Delivery Note field definitions (v1.4 – NO AMOUNTS)
+# ====================================================================
+
+DELIVERY_NOTE_HEADER_FIELDS: list[tuple[str, str]] = [
+    ("doc_id", "doc_id"),
+    ("source_file", "source_file"),
+    ("processed_at", "processed_at"),
+    ("dn_number", "dn_number"),
+    ("dn_date", "dn_date"),
+    ("delivery_date", "delivery_date"),
+    ("vendor_name", "vendor_name"),
+    ("vendor_vat_id", "vendor_vat_id"),
+    ("vendor_address", "vendor_address"),
+    ("customer_name", "customer_name"),
+    ("customer_vat_id", "customer_vat_id"),
+    ("customer_address", "customer_address"),
+    ("reference", "reference"),
+    ("lines_count", "lines_count"),
+    ("notes", "notes"),
+    ("confidence", "confidence"),
+    ("needs_review", "needs_review"),
+    ("warnings", "warnings"),
+    ("model", "model"),
+    ("prompt_version", "prompt_version"),
+]
+
+DELIVERY_NOTE_HEADER_LABELS: list[str] = [
+    label for _, label in DELIVERY_NOTE_HEADER_FIELDS
+]
+
+# DN items have NO PRICES – only description, quantity, unit
+DELIVERY_NOTE_ITEM_FIELDS: list[str] = [
+    "doc_id", "dn_number", "line_no",
+    "description", "quantity", "unit",
+]
+
+
+def build_delivery_note_header_row(record: dict) -> list[Any]:
+    """Build one row for the Delivery Notes sheet (NO amount columns)."""
+    dn = record.get("delivery_note") or {}
+    validation = record.get("validation") or {}
+    llm = record.get("llm") or {}
+    doc_id = record.get("doc_id", "")
+
+    row: list[Any] = []
+    for _, field in DELIVERY_NOTE_HEADER_FIELDS:
+        if field == "doc_id":
+            row.append(doc_id)
+        elif field == "source_file":
+            row.append(basename(record.get("source_path")))
+        elif field == "processed_at":
+            row.append(to_datetime(record.get("extracted_at")))
+        elif field in ("dn_date", "delivery_date"):
+            row.append(to_date(dn.get(field)))
+        elif field == "lines_count":
+            row.append(len(dn.get("lines") or []))
+        elif field == "confidence":
+            row.append(to_float(validation.get("confidence")))
+        elif field == "needs_review":
+            row.append(bool(validation.get("needs_review", False)))
+        elif field == "warnings":
+            row.append(join_warnings(validation.get("warnings")))
+        elif field == "model":
+            row.append(llm.get("model", ""))
+        elif field == "prompt_version":
+            row.append(llm.get("prompt_version", ""))
+        else:
+            row.append(dn.get(field))
+    return row
+
+
+def build_delivery_note_item_rows(record: dict) -> list[list[Any]]:
+    """Build 0..N rows for the DN Items sheet (NO prices)."""
+    dn = record.get("delivery_note") or {}
+    doc_id = record.get("doc_id", "")
+    dn_number = dn.get("dn_number", "")
+    rows: list[list[Any]] = []
+    for idx, line in enumerate(dn.get("lines") or [], start=1):
+        rows.append([
+            doc_id,
+            dn_number,
+            idx,
+            line.get("description", ""),
+            to_float(line.get("quantity")),
+            line.get("unit") or "",
+        ])
+    return rows
+
+
+# ====================================================================
+# Pro-forma Invoice field definitions (v1.4)
+# ====================================================================
+
+PROFORMA_INVOICE_HEADER_FIELDS: list[tuple[str, str]] = [
+    ("doc_id", "doc_id"),
+    ("source_file", "source_file"),
+    ("processed_at", "processed_at"),
+    ("proforma_number", "proforma_number"),
+    ("proforma_date", "proforma_date"),
+    ("valid_until", "valid_until"),
+    ("vendor_name", "vendor_name"),
+    ("vendor_vat_id", "vendor_vat_id"),
+    ("vendor_address", "vendor_address"),
+    ("vendor_iban", "vendor_iban"),
+    ("customer_name", "customer_name"),
+    ("customer_vat_id", "customer_vat_id"),
+    ("customer_address", "customer_address"),
+    ("amount_net", "amount_net"),
+    ("amount_vat", "amount_vat"),
+    ("amount_gross", "amount_gross"),
+    ("vat_rate", "vat_rate"),
+    ("currency", "currency"),
+    ("lines_count", "lines_count"),
+    ("reference", "reference"),
+    ("payment_purpose", "payment_purpose"),
+    ("notes", "notes"),
+    ("confidence", "confidence"),
+    ("needs_review", "needs_review"),
+    ("warnings", "warnings"),
+    ("model", "model"),
+    ("prompt_version", "prompt_version"),
+]
+
+PROFORMA_INVOICE_HEADER_LABELS: list[str] = [
+    label for _, label in PROFORMA_INVOICE_HEADER_FIELDS
+]
+
+PROFORMA_INVOICE_ITEM_FIELDS: list[str] = [
+    "doc_id", "proforma_number", "line_no",
+    "description", "quantity", "unit_price", "total",
+]
+
+
+def build_proforma_invoice_header_row(record: dict) -> list[Any]:
+    """Build one row for the Pro-forma Invoices sheet."""
+    pf = record.get("proforma_invoice") or {}
+    validation = record.get("validation") or {}
+    llm = record.get("llm") or {}
+    doc_id = record.get("doc_id", "")
+
+    row: list[Any] = []
+    for _, field in PROFORMA_INVOICE_HEADER_FIELDS:
+        if field == "doc_id":
+            row.append(doc_id)
+        elif field == "source_file":
+            row.append(basename(record.get("source_path")))
+        elif field == "processed_at":
+            row.append(to_datetime(record.get("extracted_at")))
+        elif field in ("proforma_date", "valid_until"):
+            row.append(to_date(pf.get(field)))
+        elif field in ("amount_net", "amount_vat", "amount_gross", "vat_rate"):
+            row.append(to_float(pf.get(field)))
+        elif field == "lines_count":
+            row.append(len(pf.get("lines") or []))
+        elif field == "confidence":
+            row.append(to_float(validation.get("confidence")))
+        elif field == "needs_review":
+            row.append(bool(validation.get("needs_review", False)))
+        elif field == "warnings":
+            row.append(join_warnings(validation.get("warnings")))
+        elif field == "model":
+            row.append(llm.get("model", ""))
+        elif field == "prompt_version":
+            row.append(llm.get("prompt_version", ""))
+        else:
+            row.append(pf.get(field))
+    return row
+
+
+def build_proforma_invoice_item_rows(record: dict) -> list[list[Any]]:
+    """Build 0..N rows for the PF Items sheet."""
+    pf = record.get("proforma_invoice") or {}
+    doc_id = record.get("doc_id", "")
+    pf_number = pf.get("proforma_number", "")
+    rows: list[list[Any]] = []
+    for idx, line in enumerate(pf.get("lines") or [], start=1):
+        rows.append([
+            doc_id,
+            pf_number,
+            idx,
+            line.get("description", ""),
+            to_float(line.get("quantity")),
+            to_float(line.get("unit_price")),
+            to_float(line.get("total")),
+        ])
+    return rows
