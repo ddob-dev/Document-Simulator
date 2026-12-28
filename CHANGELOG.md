@@ -6,7 +6,199 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) · [SemVer](htt
 
 ---
 
-## [1.3.0] – 2025-12-23
+## [1.4.0] – 2025-12-28
+
+### Release: Business Document Flow
+
+Three new standard document types (purchase order, delivery note, pro-forma invoice), 8-type multi-class auto-detection, extended exporters, comparison, and benchmarks.
+
+All v1.3 commands continue to work unchanged (100 % backwards compatible).
+
+#### Added
+
+**Feature A – Purchase Orders (new document type)**
+- New model: `PurchaseOrder` (17 fields) + `POLine`
+  - Roles: `buyer_name` (issuer) vs `supplier_name` (receiver) – reversed compared to Quote
+- New prompt: `config/prompts/purchase_order_v1.0.txt` + `purchase_order_simple.txt`
+- New validator: `validators/purchase_order_validator.py` – 9 rules
+  - Critical: `po_number`, `po_date`, `supplier_name`, `buyer_name`, `amount_gross`
+  - Warnings: amount sums, line sums, `delivery_date >= po_date`, VAT ID (supplier + buyer), VAT rate
+- New simulator: `simulator/purchase_order_templates.py` (orange banner `#d35400`)
+  - `invoicebot simulate --doc-type purchase_order`
+  - Prefix `PO-YYYY-NNNN`
+  - Sequential Buyer/Supplier blocks with labels (`Buyer (issuer of PO):` / `Supplier (receives PO):`)
+- Exporters: Excel sheets `Purchase Orders` + `PO Items`; CSV with `lines_json`; GSheets tabs
+
+**Feature B – Delivery Notes (new document type – logistics, NO PRICES)**
+- New model: `DeliveryNote` (12 fields – **no amount fields**) + `DNLine`
+  - `DNLine` has ONLY `description`, `quantity`, `unit` – no `unit_price`, no `total`
+  - Design decision: delivery notes are logistics documents; prices live on invoices
+- New prompt: `config/prompts/delivery_note_v1.0.txt` + `delivery_note_simple.txt`
+  - Explicit warning: `⚠ NO PRICES – do not include prices, amounts, or totals in lines`
+- New validator: `validators/delivery_note_validator.py` – 5 rules + no amount rules
+  - Critical: `dn_number`, `dn_date`, `vendor_name`, `customer_name`
+  - Warnings: `lines` non-empty, `delivery_date >= dn_date`, VAT ID (vendor + customer)
+  - **NO** amount checks (DN has no amounts)
+- New simulator: `simulator/delivery_note_templates.py` (teal banner `#16a085`)
+  - `invoicebot simulate --doc-type delivery_note`
+  - Prefix `DN-YYYY-NNNN`
+  - Items table: `Description | Quantity | Unit` (no price columns)
+  - Notes field (`Handle with care` etc.)
+- Exporters: Excel sheets `Delivery Notes` + `DN Items` (**6 columns only**); CSV with `lines_json` (no prices); GSheets tabs
+
+**Feature C – Pro-forma Invoices (new document type)**
+- New model: `ProformaInvoice` (20 fields) + `PFLine`
+  - Pre-invoice payment request with `valid_until`, `payment_purpose`, `vendor_iban`
+- New prompt: `config/prompts/proforma_invoice_v1.0.txt` + `proforma_invoice_simple.txt`
+- New validator: `validators/proforma_invoice_validator.py` – 9 rules (mirror of invoice + `valid_until`)
+  - Critical: `proforma_number`, `proforma_date`, `vendor_name`, `customer_name`, `amount_gross`
+  - Warnings: amount sums, line sums, `valid_until >= proforma_date`, VAT ID, VAT rate
+- New simulator: `simulator/proforma_invoice_templates.py` (amber banner `#f39c12` – distinct from regular INVOICE blue)
+  - `invoicebot simulate --doc-type proforma_invoice`
+  - Prefix `PF-YYYY-NNNN`
+- Exporters: Excel sheets `Pro-forma Invoices` + `PF Items`; CSV with `lines_json`; GSheets tabs
+
+**Feature D – Multi-class auto-detection (8 types)**
+- Extended `extractors/doc_classifier.py`:
+  - 8 signal pattern sets (invoice, contract, quote, receipt, credit_note, purchase_order, delivery_note, proforma_invoice)
+  - `classify_document()` returns 8-key dict `{..._signals}`
+  - Tie-break priority: invoice > contract > quote > receipt > credit_note > purchase_order > delivery_note > proforma_invoice
+  - All-zero default: invoice (safe)
+- Records include `doc_type_signals` with all 8 counts
+
+**Feature E – Unified extraction extension**
+- `extractors/llm_extractor.py`:
+  - 3 new `_SYSTEM_PROMPT_*` (PO, DN, PF)
+  - `_MODEL_BY_TYPE`, `_SYSTEM_PROMPT_BY_TYPE`, `_NUMBER_FIELD_BY_TYPE` extended to 8 entries
+  - `DocType` Literal extended to 8 values
+  - `_render_prompt` supports 3 new placeholders (`{purchase_order_text}`, `{delivery_note_text}`, `{proforma_invoice_text}`)
+- `ExtractionRecord` – 3 new optional fields + `DocType` Literal (8 values)
+- Fully backwards-compatible: v1.1/v1.2/v1.3 records load with `None` defaults
+
+**Feature F – Exporters + comparison + benchmark for 8 types**
+- `exporters/_common.py`:
+  - 3 new field sets: `PURCHASE_ORDER_HEADER_FIELDS` (25 cols), `DELIVERY_NOTE_HEADER_FIELDS` (20 cols – no amounts), `PROFORMA_INVOICE_HEADER_FIELDS` (27 cols)
+  - 3 new item sets: `PURCHASE_ORDER_ITEM_FIELDS` (7), `DELIVERY_NOTE_ITEM_FIELDS` (**6 – no prices**), `PROFORMA_INVOICE_ITEM_FIELDS` (7)
+  - 6 new builder functions
+- `exporters/excel.py` – `_EXCEL_CONFIG` extended to 8 entries
+  - DN: `amount_fields: ()` (no numeric amount formatting)
+  - DN items: only `quantity` formatted (no `unit_price`/`total`)
+- `exporters/csv.py` – `_CSV_CONFIG` extended to 8 entries + 3 new row builders
+  - DN CSV: no `amount_gross`, `lines_json` without prices
+- `exporters/gsheets.py` – `_GSHEETS_CONFIG` extended to 8 entries
+- `utils/comparison.py`:
+  - `compare_purchase_order()`, `compare_delivery_note()`, `compare_proforma_invoice()`
+  - `PO_CRITICAL_FIELDS`, `DN_CRITICAL_FIELDS`, `PF_CRITICAL_FIELDS`
+  - `purchase_order_critical_accuracy()`, `delivery_note_critical_accuracy()`, `proforma_invoice_critical_accuracy()`
+  - **DN comparator**: uses `line_description`, `line_quantity`, `line_unit` (NO `line_total`)
+  - **DN comparator**: no `amount_*` fields (verified by test)
+- `cli.py benchmark`:
+  - `--doc-type {..., purchase_order, delivery_note, proforma_invoice, mixed}`
+  - Mixed = 8-type cycle (invoice → contract → quote → receipt → credit_note → purchase_order → delivery_note → proforma_invoice)
+  - `_COMPARE_FN_BY_TYPE`, `_CRITICAL_FN_BY_TYPE`, `_CRITICAL_SET_BY_TYPE`, `_PREFIX_TO_DOCTYPE` – 8 entries each
+- `cli.py export`:
+  - `--doc-type {..., purchase_order, delivery_note, proforma_invoice, all}`
+  - `--doc-type all` → 8 files per format (only types with records)
+- `cli.py process`:
+  - `--doc-type {auto, invoice, contract, quote, receipt, credit_note, purchase_order, delivery_note, proforma_invoice}`
+  - Payload includes all 8 keys (one populated, rest `null`)
+  - `_ALL_DOC_TYPES`, `_VALIDATE_BY_TYPE`, `_NUMBER_FIELD_BY_TYPE`, `_NUMBER_AMOUNT_FIELDS_BY_TYPE`, `_DOC_TYPE_LABELS`, `_FILE_PREFIX_BY_TYPE` – 8 entries each
+  - `_NUMBER_AMOUNT_FIELDS_BY_TYPE["delivery_note"] = ("dn_number", None)` – DN has no amount
+- `cli.py show`:
+  - 3 new helpers: `_show_purchase_order()`, `_show_delivery_note()`, `_show_proforma_invoice()`
+  - `payload_map` extended to 8
+- `cli.py review list`:
+  - 8-type display (DN shows `–` for amount)
+- `cli.py simulate`:
+  - `--doc-type` accepts all 8 + `mixed`
+  - 8-type mixed cycle
+- `config.py` + `config.yaml`:
+  - 6 new GSheets worksheet names (`worksheet_purchase_orders`, `worksheet_purchase_order_items`, `worksheet_delivery_notes`, `worksheet_delivery_note_items`, `worksheet_proforma_invoices`, `worksheet_proforma_invoice_items`)
+
+#### Changed
+
+**`simulator/generator.py`** – 8-type support
+- 3 new builders: `_build_purchase_order_data`, `_build_delivery_note_data`, `_build_proforma_invoice_data`
+- New prefixes: `PO-`, `DN-`, `PF-`
+- `_DOC_TYPE_CYCLE` extended from 5 to 8 types
+- **Breaking change to `mixed` semantics:** mixed mode now cycles through all 8 types (was: 5 types in v1.3)
+  - Impact: existing tests with `mixed` and count=10 updated to count=16 (or other multiples of 8)
+- Refactored `_build_lines()` and `_compute_totals()` helper functions (DRY)
+
+**`simulator/data.py`** – new pools
+- `_PO_TERMS_POOL` + `random_po_terms()` (Net 30, FOB destination, etc.)
+- `_DN_UNITS_POOL` + `random_dn_unit()` (pcs, kg, box, pallet, liter, meter, pack)
+- `_DN_NOTES_POOL` + `random_dn_notes()` (Handle with care, Deliver to loading dock B, etc.)
+
+**`extractors/doc_classifier.py`** – multi-class
+- Extended from 5 to 8 signal sets
+- `_TIE_BREAK_ORDER` extended to 8 types
+- Breaking change: `signals` dict now has **8 keys** (was 5)
+  - Impact: existing tests updated (individual key checks still work)
+
+**`models/record.py`** – `ExtractionRecord` extended
+- `doc_type` Literal extended to 8 values
+- 3 new optional fields: `purchase_order`, `delivery_note`, `proforma_invoice` (all `| None = None`)
+- Backwards compatible with v1.1/v1.2/v1.3 records
+
+**`validators/__init__.py`** – exports updated
+- Now exports 8 validators + shared `ValidationResult`
+
+#### Fixed
+
+- **`cli.py simulate` validation** – extended from 5 types to 8 (was blocking PO/DN/PF in simulate)
+- **`test_extract_document.py` `prompt_files` fixture** – was creating only 5 prompts, now creates all 8
+- **`test_cli_process_8types.py` hardcoded DN unit** – replaced with ground-truth comparison (generator produces random units)
+
+#### Tests
+
+- **~725 fast tests** (was ~523 in v1.3, +202 new)
+- New test files:
+  - `test_purchase_order_model.py` (~8)
+  - `test_delivery_note_model.py` (~11)
+  - `test_proforma_invoice_model.py` (~8)
+  - `test_purchase_order_validator.py` (~20)
+  - `test_delivery_note_validator.py` (~17)
+  - `test_proforma_invoice_validator.py` (~20)
+  - `test_purchase_order_simulator.py` (~4)
+  - `test_delivery_note_simulator.py` (~4)
+  - `test_proforma_invoice_simulator.py` (~4)
+  - `test_doc_classifier_8types.py` (~17)
+  - `test_cli_process_8types.py` (~11)
+  - `test_cli_export_8types.py` (~6)
+  - `test_cli_benchmark_8types.py` (~4)
+- Extended: `test_models.py` (+4), `test_prompts.py` (+30), `test_exporters.py` (+10), `test_comparison.py` (+19), `test_cli_simulate_all.py` (+3)
+- Updated: `test_doc_classifier.py` (2), `test_doc_classifier_multiclass.py` (1), `test_contract_simulator.py` (1), `test_cli_simulate_all.py` (2)
+
+#### Documentation
+
+- `docs/CHARTER_v1.4.md`
+- `docs/ADD_v1.4.md`
+- Updated: `README.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md`, `docs/TROUBLESHOOTING.md`
+
+#### Backwards compatibility
+
+- All v1.3 commands, flags, config keys work unchanged
+- All v1.3 JSON records load correctly (`doc_type` defaults to `"invoice"`, new fields default to `None`)
+- `extract_invoice()`, `extract_contract()` etc. signatures + return types unchanged
+- `_render_prompt(template, text)` with 2 args works for all templates (all 8 placeholders supported)
+- `invoicebot export` without `--doc-type` still exports invoices only
+- `invoicebot simulate` without `--doc-type` still generates invoices only
+- `invoicebot process` without `--doc-type` auto-detects (invoice tie-break)
+- **One behavioural change:** `simulate --doc-type mixed` now produces 8-type cycle (was 5-type)
+
+#### Known limitations
+
+- **Multi-class classifier uses English keyword signals only** – Slovenian-language POs/DNs/PFs may need explicit `--doc-type`
+- **Delivery Note has NO prices** by design – if you need amounts from a DN, reference the invoice/PO separately
+- **Pro-forma vs invoice tie-break** – pro-formas must have explicit "pro-forma" wording; tie goes to invoice (safer)
+- **`credit_date >= original_invoice_date` rule** (ADD v1.2 §5.3) still not implemented (deferred to v2.0)
+- **Custom document types** (YAML-defined) – **deferred to v1.5**
+- **No parallel processing** – still single-threaded
+
+---
+
+## [1.3.0] – 2025-12-22
 
 ### Release: Complete Document Set
 
