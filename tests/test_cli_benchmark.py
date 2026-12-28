@@ -134,7 +134,7 @@ def test_benchmark_invoice_regression(tmp_path: Path, monkeypatch):
 
 
 def test_benchmark_mixed_5_types(tmp_path: Path, monkeypatch):
-    """Mixed = 5-type cycle (invoice → contract → quote → receipt → credit_note)."""
+    """v1.4: mixed = 8-type cycle; count=5 → first 5 types (invoice, contract, quote, receipt, credit_note)."""
     result, _ = _run_benchmark(
         tmp_path, monkeypatch,
         ["--count", "5", "--doc-type", "mixed", "--threshold", "0.90"],
