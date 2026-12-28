@@ -508,3 +508,213 @@ def credit_note_critical_accuracy(
 ) -> dict[str, float]:
     """Subset of aggregated accuracies for credit note critical fields."""
     return {f: aggregated.get(f, 0.0) for f in CREDIT_NOTE_CRITICAL_FIELDS}
+
+
+
+# ====================================================================
+# Purchase Order comparison (v1.4)
+# ====================================================================
+
+PO_STRING_FIELDS: tuple[str, ...] = (
+    "po_number", "po_date", "delivery_date",
+    "supplier_name", "supplier_vat_id", "supplier_address",
+    "buyer_name", "buyer_vat_id", "buyer_address",
+    "currency", "terms", "reference",
+)
+
+PO_AMOUNT_FIELDS: tuple[str, ...] = (
+    "amount_net", "amount_vat", "amount_gross", "vat_rate",
+)
+
+PO_CRITICAL_FIELDS: tuple[str, ...] = (
+    "po_number", "po_date", "supplier_name", "buyer_name", "amount_gross",
+)
+
+
+def compare_purchase_order(
+    predicted: dict,
+    expected: dict,
+    *,
+    amount_tolerance: Decimal = AMOUNT_TOLERANCE,
+) -> dict[str, float]:
+    """Compare one predicted PO to its ground truth."""
+    results: dict[str, float] = {}
+
+    for field in PO_STRING_FIELDS:
+        results[field] = 1.0 if _strings_equal(
+            predicted.get(field), expected.get(field)
+        ) else 0.0
+
+    for field in PO_AMOUNT_FIELDS:
+        results[field] = 1.0 if _amounts_equal(
+            predicted.get(field), expected.get(field), amount_tolerance
+        ) else 0.0
+
+    plines = predicted.get("lines") or []
+    elines = expected.get("lines") or []
+    results["lines_count"] = 1.0 if len(plines) == len(elines) else 0.0
+
+    if elines:
+        n = len(elines)
+        desc_matches = 0
+        total_matches = 0
+        for i in range(min(len(plines), n)):
+            pl, el = plines[i], elines[i]
+            if _strings_equal(pl.get("description"), el.get("description")):
+                desc_matches += 1
+            if _amounts_equal(pl.get("total"), el.get("total"), amount_tolerance):
+                total_matches += 1
+        results["line_description"] = desc_matches / n
+        results["line_total"] = total_matches / n
+    else:
+        results["line_description"] = 1.0
+        results["line_total"] = 1.0
+
+    return results
+
+
+def purchase_order_critical_accuracy(
+    aggregated: dict[str, float],
+) -> dict[str, float]:
+    """Subset of aggregated accuracies for PO critical fields."""
+    return {f: aggregated.get(f, 0.0) for f in PO_CRITICAL_FIELDS}
+
+
+# ====================================================================
+# Delivery Note comparison (v1.4 – NO PRICES, NO line_total)
+# ====================================================================
+
+DN_STRING_FIELDS: tuple[str, ...] = (
+    "dn_number", "dn_date", "delivery_date",
+    "vendor_name", "vendor_vat_id", "vendor_address",
+    "customer_name", "customer_vat_id", "customer_address",
+    "reference", "notes",
+)
+
+DN_CRITICAL_FIELDS: tuple[str, ...] = (
+    "dn_number", "dn_date", "vendor_name", "customer_name",
+)
+
+
+def compare_delivery_note(
+    predicted: dict,
+    expected: dict,
+    *,
+    amount_tolerance: Decimal = AMOUNT_TOLERANCE,
+) -> dict[str, float]:
+    """Compare one predicted DN to its ground truth.
+
+    DN has NO prices:
+    - No amount_* fields (no amount sum check)
+    - Line comparison: description, quantity, unit (NO line_total)
+    """
+    results: dict[str, float] = {}
+
+    for field in DN_STRING_FIELDS:
+        results[field] = 1.0 if _strings_equal(
+            predicted.get(field), expected.get(field)
+        ) else 0.0
+
+    plines = predicted.get("lines") or []
+    elines = expected.get("lines") or []
+    results["lines_count"] = 1.0 if len(plines) == len(elines) else 0.0
+
+    if elines:
+        n = len(elines)
+        desc_matches = 0
+        qty_matches = 0
+        unit_matches = 0
+        for i in range(min(len(plines), n)):
+            pl, el = plines[i], elines[i]
+            if _strings_equal(pl.get("description"), el.get("description")):
+                desc_matches += 1
+            if _amounts_equal(pl.get("quantity"), el.get("quantity"), amount_tolerance):
+                qty_matches += 1
+            if _strings_equal(pl.get("unit"), el.get("unit")):
+                unit_matches += 1
+        results["line_description"] = desc_matches / n
+        results["line_quantity"] = qty_matches / n
+        results["line_unit"] = unit_matches / n
+    else:
+        results["line_description"] = 1.0
+        results["line_quantity"] = 1.0
+        results["line_unit"] = 1.0
+
+    return results
+
+
+def delivery_note_critical_accuracy(
+    aggregated: dict[str, float],
+) -> dict[str, float]:
+    """Subset of aggregated accuracies for DN critical fields."""
+    return {f: aggregated.get(f, 0.0) for f in DN_CRITICAL_FIELDS}
+
+
+# ====================================================================
+# Pro-forma Invoice comparison (v1.4)
+# ====================================================================
+
+PF_STRING_FIELDS: tuple[str, ...] = (
+    "proforma_number", "proforma_date", "valid_until",
+    "vendor_name", "vendor_vat_id", "vendor_address", "vendor_iban",
+    "customer_name", "customer_vat_id", "customer_address",
+    "currency", "reference", "payment_purpose", "notes",
+)
+
+PF_AMOUNT_FIELDS: tuple[str, ...] = (
+    "amount_net", "amount_vat", "amount_gross", "vat_rate",
+)
+
+PF_CRITICAL_FIELDS: tuple[str, ...] = (
+    "proforma_number", "proforma_date",
+    "vendor_name", "customer_name", "amount_gross",
+)
+
+
+def compare_proforma_invoice(
+    predicted: dict,
+    expected: dict,
+    *,
+    amount_tolerance: Decimal = AMOUNT_TOLERANCE,
+) -> dict[str, float]:
+    """Compare one predicted PF to its ground truth."""
+    results: dict[str, float] = {}
+
+    for field in PF_STRING_FIELDS:
+        results[field] = 1.0 if _strings_equal(
+            predicted.get(field), expected.get(field)
+        ) else 0.0
+
+    for field in PF_AMOUNT_FIELDS:
+        results[field] = 1.0 if _amounts_equal(
+            predicted.get(field), expected.get(field), amount_tolerance
+        ) else 0.0
+
+    plines = predicted.get("lines") or []
+    elines = expected.get("lines") or []
+    results["lines_count"] = 1.0 if len(plines) == len(elines) else 0.0
+
+    if elines:
+        n = len(elines)
+        desc_matches = 0
+        total_matches = 0
+        for i in range(min(len(plines), n)):
+            pl, el = plines[i], elines[i]
+            if _strings_equal(pl.get("description"), el.get("description")):
+                desc_matches += 1
+            if _amounts_equal(pl.get("total"), el.get("total"), amount_tolerance):
+                total_matches += 1
+        results["line_description"] = desc_matches / n
+        results["line_total"] = total_matches / n
+    else:
+        results["line_description"] = 1.0
+        results["line_total"] = 1.0
+
+    return results
+
+
+def proforma_invoice_critical_accuracy(
+    aggregated: dict[str, float],
+) -> dict[str, float]:
+    """Subset of aggregated accuracies for PF critical fields."""
+    return {f: aggregated.get(f, 0.0) for f in PF_CRITICAL_FIELDS}
