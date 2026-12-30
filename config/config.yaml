@@ -42,6 +42,10 @@ simulator:
   fonts_dir: "config/fonts"
   templates: ["A", "B", "C"]
 
+custom_types:
+  folder: "config/custom_types"
+  enabled: true
+
 imap:
   host: "imap.gmail.com"
   port: 993
