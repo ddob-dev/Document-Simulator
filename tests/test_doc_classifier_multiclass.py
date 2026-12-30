@@ -186,8 +186,9 @@ def test_tie_receipt_vs_credit_note_breaks_to_receipt():
 
 
 def test_all_8_signals_present():
+    """v1.5: built-ins always present; custom types may add more keys."""
     doc_type, signals = classify_document(SAMPLE_QUOTE)
-    assert set(signals.keys()) == {
+    expected_builtins = {
         "invoice_signals",
         "contract_signals",
         "quote_signals",
@@ -197,6 +198,7 @@ def test_all_8_signals_present():
         "delivery_note_signals",
         "proforma_invoice_signals",
     }
+    assert expected_builtins <= set(signals.keys())
 
 
 def test_all_signal_values_are_ints():
