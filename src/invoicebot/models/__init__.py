@@ -9,6 +9,14 @@ from .purchase_order import POLine, PurchaseOrder
 from .quote import Quote, QuoteLine
 from .receipt import Receipt
 from .record import DocType, ExtractionRecord
+from .registry import (
+    BUILTIN_TYPE_NAMES,
+    DocumentTypeRegistry,
+    DocumentTypeSpec,
+    FieldSpec,
+    get_registry,
+    reset_registry,
+)
 
 __all__ = [
     # Invoice
@@ -36,4 +44,11 @@ __all__ = [
     # Record
     "ExtractionRecord",
     "DocType",
+    # Registry (v1.5)
+    "DocumentTypeRegistry",
+    "DocumentTypeSpec",
+    "FieldSpec",
+    "get_registry",
+    "reset_registry",
+    "BUILTIN_TYPE_NAMES",
 ]
