@@ -64,6 +64,11 @@ class SimulatorConfig(BaseModel):
     fonts_dir: Path = Path("config/fonts")
     templates: list[str] = Field(default_factory=lambda: ["A", "B", "C"])
 
+# new custom class
+class CustomTypesConfig(BaseModel):
+    folder: Path = Path("config/custom_types")
+    enabled: bool = True
+
 # new class for IMAP
 class IMAPConfig(BaseModel):
     host: str = "imap.gmail.com"
@@ -130,6 +135,7 @@ class AppConfig(BaseSettings):
     export: ExportConfig = Field(default_factory=ExportConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
     simulator: SimulatorConfig = Field(default_factory=SimulatorConfig)
+    custom_types: CustomTypesConfig = Field(default_factory=CustomTypesConfig)      # custom types
     imap: IMAPConfig = Field(default_factory=IMAPConfig)
     gsheets: GSheetsConfig = Field(default_factory=GSheetsConfig)
 
