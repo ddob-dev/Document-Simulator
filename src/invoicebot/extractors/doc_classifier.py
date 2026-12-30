@@ -1,10 +1,12 @@
-"""Multi-class document classification (8 types)."""
+"""Multi-class document classification (built-in + custom types, v1.5)."""
 
 from __future__ import annotations
 
 import re
 from typing import Literal
 
+# Documentation type alias – the 8 built-in types (v1.4).
+# Custom types are strings returned by classify_document.
 DocType = Literal[
     "invoice",
     "contract",
@@ -16,9 +18,7 @@ DocType = Literal[
     "proforma_invoice",
 ]
 
-# Signal patterns per doc type (English keywords).
-# Each doc type gets its own set – classification counts how many
-# patterns of each set match the text. Highest count wins.
+# Built-in 8 signal sets (unchanged from v1.4)
 DOC_TYPE_SIGNALS: dict[str, tuple[str, ...]] = {
     "invoice": (
         r"\binvoice\b",
@@ -103,8 +103,9 @@ DOC_TYPE_SIGNALS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-# Tie-break priority: built-ins first (safest defaults), then new v1.4 types.
-_TIE_BREAK_ORDER: tuple[DocType, ...] = (
+# Tie-break priority: built-in first (safest defaults), then custom in
+# registry load order (alphabetical by filename).
+_TIE_BREAK_ORDER: tuple[str, ...] = (
     "invoice",
     "contract",
     "quote",
@@ -116,39 +117,59 @@ _TIE_BREAK_ORDER: tuple[DocType, ...] = (
 )
 
 
-def classify_document(text: str) -> tuple[DocType, dict[str, int]]:
-    """Classify a document into one of 8 types based on text signals.
+def classify_document(text: str) -> tuple[str, dict[str, int]]:
+    """Classify a document into a built-in or custom type.
 
     Algorithm:
-      1. Count matches for each doc type's signal set
+      1. Count matches for each doc type's signal set (built-in + custom)
       2. Pick the doc type with the highest count
-      3. On tie, use ``_TIE_BREAK_ORDER`` priority (invoice first)
+      3. On tie, use priority: built-in first (invoice > contract > ... >
+         proforma_invoice), then custom types (in registry load order)
       4. On all-zero, default to ``invoice`` (safe default)
 
     Args:
         text: Raw document text (from PDF extraction or OCR).
 
     Returns:
-        ``(doc_type, signals_dict)`` where ``signals_dict`` has all 8
-        counts keyed as ``{doc_type}_signals``:
-        ``{"invoice_signals": int, "contract_signals": int,
-           "quote_signals": int, "receipt_signals": int,
-           "credit_note_signals": int, "purchase_order_signals": int,
-           "delivery_note_signals": int, "proforma_invoice_signals": int}``.
+        ``(doc_type, signals_dict)`` where ``signals_dict`` has one entry
+        per registered type:
+        ``{"invoice_signals": int, ..., "expense_report_signals": int}``.
     """
+    all_signals: dict[str, tuple[str, ...]] = dict(DOC_TYPE_SIGNALS)
+    custom_order: list[str] = []
+
+    # Merge custom type signals (fail-soft: if registry cannot bootstrap,
+    # we still have the built-in 8).
+    try:
+        from invoicebot.models.registry import get_registry
+
+        registry = get_registry()
+        for spec in registry.list_custom():
+            if spec.detection_signals:
+                all_signals[spec.name] = spec.detection_signals
+                custom_order.append(spec.name)
+    except Exception:
+        # Registry unavailable (e.g. config not loadable) – use built-ins only
+        pass
+
+    # Count signals for each type
     counts = {
         dt: _count_signals(text, patterns)
-        for dt, patterns in DOC_TYPE_SIGNALS.items()
+        for dt, patterns in all_signals.items()
     }
     signals_dict = {f"{dt}_signals": c for dt, c in counts.items()}
 
-    max_count = max(counts.values())
+    max_count = max(counts.values()) if counts else 0
     if max_count == 0:
         return "invoice", signals_dict
 
-    # Tie-break using priority order
+    # Tie-break: built-in first (safest default)
     for dt in _TIE_BREAK_ORDER:
-        if counts[dt] == max_count:
+        if counts.get(dt, 0) == max_count:
+            return dt, signals_dict
+    # Then custom types in registry load order
+    for dt in custom_order:
+        if counts.get(dt, 0) == max_count:
             return dt, signals_dict
 
     # Fallback (should not happen – max_count >= 1 always has a match)
@@ -156,6 +177,18 @@ def classify_document(text: str) -> tuple[DocType, dict[str, int]]:
 
 
 def _count_signals(text: str, patterns: tuple[str, ...]) -> int:
-    """Count how many of the given regex patterns match the text."""
+    """Count how many of the given regex patterns match the text.
+
+    Invalid regex patterns (e.g. from a malformed custom type YAML) are
+    skipped silently – the classifier still works with the remaining patterns.
+    """
     lowered = text.lower()
-    return sum(1 for pat in patterns if re.search(pat, lowered))
+    count = 0
+    for pat in patterns:
+        try:
+            if re.search(pat, lowered):
+                count += 1
+        except re.error:
+            # Invalid regex in custom type YAML – skip silently
+            continue
+    return count
