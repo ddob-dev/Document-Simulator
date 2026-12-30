@@ -155,8 +155,9 @@ def test_tie_contract_vs_purchase_order_breaks_to_contract():
 
 
 def test_all_8_signals_present():
+    """v1.5: built-ins always present; custom types may add more keys."""
     _, signals = classify_document(SAMPLE_PURCHASE_ORDER)
-    assert set(signals.keys()) == {
+    expected_builtins = {
         "invoice_signals",
         "contract_signals",
         "quote_signals",
@@ -166,6 +167,7 @@ def test_all_8_signals_present():
         "delivery_note_signals",
         "proforma_invoice_signals",
     }
+    assert expected_builtins <= set(signals.keys())
 
 
 def test_all_signal_values_are_ints():
