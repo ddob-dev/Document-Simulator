@@ -76,9 +76,9 @@ def test_empty_text_defaults_to_invoice():
     """Tie-break: invoice (safer default)."""
     doc_type, signals = classify_document("")
     assert doc_type == "invoice"
-    # v1.4: all 8 signal counts must be 0
     assert all(v == 0 for v in signals.values())
-    assert len(signals) == 8
+    # v1.5: 8 built-ins + any custom types loaded from YAML
+    assert len(signals) >= 8
 
 
 def test_neutral_text_defaults_to_invoice():
@@ -112,9 +112,9 @@ def test_case_insensitive():
 
 
 def test_signals_dict_structure():
-    """Signals dict has expected keys with int values (v1.4: 8 types)."""
+    """Signals dict has expected keys with int values (v1.5: subset check)."""
     doc_type, signals = classify_document(SAMPLE_INVOICE_TEXT)
-    expected_keys = {
+    expected_builtins = {
         "invoice_signals",
         "contract_signals",
         "quote_signals",
@@ -124,7 +124,8 @@ def test_signals_dict_structure():
         "delivery_note_signals",
         "proforma_invoice_signals",
     }
-    assert set(signals.keys()) == expected_keys
+    # v1.5: built-ins are always present; custom types add extra keys
+    assert expected_builtins <= set(signals.keys())
     assert all(isinstance(v, int) for v in signals.values())
 
 
