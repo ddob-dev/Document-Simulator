@@ -462,9 +462,31 @@ def generate(
     """
     if count < 1:
         raise ValueError("count must be >= 1")
+    # Validate doc_type – built-in, mixed, or registered custom type
+    custom_spec = None
     if doc_type not in _VALID_DOC_TYPES:
-        raise ValueError(
-            f"doc_type must be one of {_VALID_DOC_TYPES}, got {doc_type!r}"
+        try:
+            from invoicebot.models.registry import get_registry
+            registry = get_registry()
+            if registry.has(doc_type) and not registry.get(doc_type).is_builtin:
+                custom_spec = registry.get(doc_type)
+            else:
+                raise ValueError(
+                    f"Unknown doc_type: {doc_type!r}. "
+                    f"Use a built-in type, 'mixed', or a registered custom type."
+                )
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(
+                f"Unknown doc_type: {doc_type!r} "
+                f"(registry unavailable: {type(exc).__name__}: {exc})"
+            ) from exc
+
+    if custom_spec is not None:
+        return _generate_custom(
+            count=count, out_dir=out_dir, seed=seed,
+            with_scans=with_scans, spec=custom_spec,
         )
     if template != "mixed" and template not in _TEMPLATE_KEYS:
         raise ValueError(f"template must be A, B, C or 'mixed', got {template!r}")
@@ -558,6 +580,74 @@ def generate(
             "doc_type": dtype,
             field_name[dtype]: number,
             "template": tpl,
+            "pdf": str(pdf_path.relative_to(out_dir)),
+            "ground_truth": str(gt_path.relative_to(out_dir)),
+        }
+
+        if with_scans:
+            scanned_path = pdf_scanned_dir / f"{number}.pdf"
+            degrade_pdf(pdf_path, scanned_path, rng)
+            entry["scanned_pdf"] = str(scanned_path.relative_to(out_dir))
+
+        entries.append(entry)
+
+    manifest_path = out_dir / "manifest.json"
+    write_manifest(
+        manifest_path,
+        entries=entries,
+        seed=seed,
+        version=GENERATOR_VERSION,
+        with_scans=with_scans,
+    )
+
+    return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+
+
+# ---------------------------------------------------------------- custom types (v1.5)
+
+
+def _generate_custom(
+    count: int,
+    out_dir: Path | str,
+    seed: int,
+    with_scans: bool,
+    spec,  # DocumentTypeSpec
+) -> dict:
+    """Generate N documents for a custom type (from registry spec)."""
+    from .custom_generator import build_custom_data
+    from .custom_templates import render_custom
+
+    out_dir = Path(out_dir)
+    pdf_dir = out_dir / "pdf"
+    gt_dir = out_dir / "ground_truth"
+    pdf_scanned_dir = out_dir / "pdf_scanned"
+
+    pdf_dir.mkdir(parents=True, exist_ok=True)
+    gt_dir.mkdir(parents=True, exist_ok=True)
+    if with_scans:
+        pdf_scanned_dir.mkdir(parents=True, exist_ok=True)
+
+    rng = random.Random(seed)
+    start_year = 2024 if seed % 2 == 0 else 2025
+    entries: list[dict] = []
+
+    for i in range(1, count + 1):
+        number = f"{spec.number_prefix}{start_year}-{i:04d}"
+        data = build_custom_data(rng, number, spec)
+
+        pdf_path = pdf_dir / f"{number}.pdf"
+        render_custom(data, pdf_path, spec)
+
+        gt_path = gt_dir / f"{number}.json"
+        gt_path.write_text(
+            json.dumps(data, indent=2, ensure_ascii=False, default=str) + "\n",
+            encoding="utf-8",
+        )
+
+        entry = {
+            "doc_type": spec.name,
+            "number": number,
             "pdf": str(pdf_path.relative_to(out_dir)),
             "ground_truth": str(gt_path.relative_to(out_dir)),
         }
