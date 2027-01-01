@@ -353,21 +353,25 @@ def export_to_csv(
 ) -> Path:
     """Write records to a single flat CSV file.
 
-    Args:
-        records: Iterable of raw record dicts.
-        output_path: Destination ``.csv`` path.
-        delimiter: Field delimiter (``;`` for Slovenian Excel).
-        encoding: File encoding (``utf-8-sig`` writes BOM for Windows Excel).
-        doc_type: invoice | contract | quote | receipt | credit_note.
-
-    Returns:
-        The output path.
+    Supports built-in types (config-driven) and custom types (registry-driven).
     """
-    if doc_type not in _CSV_CONFIG:
-        raise ValueError(
-            f"Invalid doc_type: {doc_type!r}. Use one of: {_VALID_DOC_TYPES}."
+    if doc_type in _CSV_CONFIG:
+        return _export_builtin_csv(
+            records, output_path, doc_type, delimiter, encoding,
         )
+    return _export_custom_csv(
+        records, output_path, doc_type, delimiter, encoding,
+    )
 
+
+def _export_builtin_csv(
+    records: Iterable[dict],
+    output_path: Path,
+    doc_type: str,
+    delimiter: str,
+    encoding: str,
+) -> Path:
+    """Export a built-in type (config-driven)."""
     cfg = _CSV_CONFIG[doc_type]
     fields = cfg["fields"]
     row_builder = cfg["row_builder"]
@@ -388,5 +392,48 @@ def export_to_csv(
 
     logger.info(
         "CSV exported ({}): {} ({} rows)", doc_type, output_path, written
+    )
+    return output_path
+
+
+
+# ---------------------------------------------------------------- custom types (v1.5)
+
+
+def _export_custom_csv(
+    records: Iterable[dict],
+    output_path: Path,
+    doc_type: str,
+    delimiter: str,
+    encoding: str,
+) -> Path:
+    """Export a custom type (registry-driven)."""
+    from ._common import (
+        _get_custom_spec,
+        build_custom_csv_row,
+        get_custom_csv_fields,
+    )
+
+    # Validate custom type
+    _get_custom_spec(doc_type)
+
+    fields = get_custom_csv_fields(doc_type)
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    written = 0
+    with output_path.open("w", encoding=encoding, newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fields, delimiter=delimiter)
+        writer.writeheader()
+        for record in records:
+            row = build_custom_csv_row(record, doc_type)
+            if not row:
+                continue
+            writer.writerow(row)
+            written += 1
+
+    logger.info(
+        "CSV exported ({}): {} ({} rows)", doc_type, output_path, written,
     )
     return output_path
