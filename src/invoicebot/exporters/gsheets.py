@@ -220,6 +220,9 @@ def _export_builtin_gsheets(
     append: bool,
 ) -> GSheetsResult:
     """Export a built-in type (config-driven)."""
+    gs_cfg = config.gsheets
+    creds_path = Path(gs_cfg.credentials_path)
+
     cfg = _GSHEETS_CONFIG[doc_type]
     payload_key = cfg["payload_key"]
     header_builder = cfg["header_builder"]
@@ -337,7 +340,6 @@ def _freeze_first_row(ws) -> None:
 def _export_custom_gsheets(
     records: Iterable[dict],
     config,
-    *,
     doc_type: str,
     dry_run: bool = False,
     append: bool = False,
@@ -359,7 +361,12 @@ def _export_custom_gsheets(
             "Run: pip install gspread google-auth"
         )
 
-    spec = _get_custom_spec(doc_type)
+    try:
+        spec = _get_custom_spec(doc_type)
+    except ValueError as exc:
+        # Unknown doc_type → GSheetsError (consistent with built-in path)
+        raise GSheetsError(str(exc)) from exc
+
     header_fields = get_custom_header_fields(doc_type)
     item_fields = get_custom_item_fields(doc_type)
     header_labels = [label for _, label in header_fields]
