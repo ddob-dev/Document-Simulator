@@ -158,6 +158,151 @@ _FILE_PREFIX_BY_TYPE = {
     "proforma_invoice": "proforma_invoices",
 }
 
+
+
+# ---------------------------------------------------------------- v1.5 custom type helpers
+
+
+def _is_valid_doc_type(doc_type: str) -> bool:
+    """True if doc_type is a built-in, custom, or special ('all'/'mixed'/'auto')."""
+    if doc_type in _ALL_DOC_TYPES:
+        return True
+    if doc_type in ("all", "mixed", "auto"):
+        return True
+    try:
+        from invoicebot.models.registry import get_registry
+        registry = get_registry()
+        return registry.has(doc_type) and not registry.get(doc_type).is_builtin
+    except Exception:
+        return False
+
+
+def _is_custom_doc_type(doc_type: str) -> bool:
+    """True if doc_type is a registered custom type."""
+    if doc_type in _ALL_DOC_TYPES:
+        return False
+    try:
+        from invoicebot.models.registry import get_registry
+        registry = get_registry()
+        return registry.has(doc_type) and not registry.get(doc_type).is_builtin
+    except Exception:
+        return False
+
+
+def _all_doc_types_including_custom() -> tuple[str, ...]:
+    """Return built-in 8 + all registered custom types."""
+    try:
+        from invoicebot.models.registry import get_registry
+        return _ALL_DOC_TYPES + get_registry().custom_types()
+    except Exception:
+        return _ALL_DOC_TYPES
+
+
+def _get_validate_fn(doc_type: str):
+    """Return validate function for doc_type (built-in or custom)."""
+    if doc_type in _VALIDATE_BY_TYPE:
+        return _VALIDATE_BY_TYPE[doc_type]
+    from invoicebot.validators import validate_custom
+    from invoicebot.models.registry import get_registry
+    spec = get_registry().get(doc_type)
+    return lambda doc, **kw: validate_custom(doc, spec, **kw)
+
+
+def _get_number_field(doc_type: str) -> str:
+    """Return the number field name for a doc_type."""
+    if doc_type in _NUMBER_FIELD_BY_TYPE:
+        return _NUMBER_FIELD_BY_TYPE[doc_type]
+    try:
+        from invoicebot.models.registry import get_registry
+        return get_registry().get(doc_type).number_field
+    except Exception:
+        return ""
+
+
+def _get_number_amount_fields(doc_type: str) -> tuple[str, str | None]:
+    """Return (number_field, amount_field_or_None) for a doc_type."""
+    if doc_type in _NUMBER_AMOUNT_FIELDS_BY_TYPE:
+        return _NUMBER_AMOUNT_FIELDS_BY_TYPE[doc_type]
+    try:
+        from invoicebot.models.registry import get_registry
+        spec = get_registry().get(doc_type)
+    except Exception:
+        return ("number", None)
+    amt_field = None
+    for f in spec.fields:
+        if f.type == "decimal":
+            if f.name in spec.critical_fields:
+                amt_field = f.name
+                break
+            if f.name in ("amount", "total_amount", "total", "amount_gross"):
+                amt_field = f.name
+    return (spec.number_field, amt_field)
+
+
+def _get_doc_type_label(doc_type: str) -> tuple[str, str]:
+    """Return (label, color) for the summary table."""
+    if doc_type in _DOC_TYPE_LABELS:
+        return _DOC_TYPE_LABELS[doc_type]
+    try:
+        from invoicebot.models.registry import get_registry
+        spec = get_registry().get(doc_type)
+        return (spec.display_name + "s", "bright_cyan")
+    except Exception:
+        return (doc_type.title() + "s", "white")
+
+
+def _get_file_prefix(doc_type: str) -> str:
+    """Return file name prefix (plural) for a doc_type."""
+    if doc_type in _FILE_PREFIX_BY_TYPE:
+        return _FILE_PREFIX_BY_TYPE[doc_type]
+    return doc_type.replace("-", "_") + "s"
+
+
+def _get_compare_fn(doc_type: str):
+    """Return compare function for a doc_type (built-in or custom)."""
+    if doc_type in _COMPARE_FN_BY_TYPE:
+        return _COMPARE_FN_BY_TYPE[doc_type]
+    from invoicebot.utils.comparison import compare_custom
+    from invoicebot.models.registry import get_registry
+    spec = get_registry().get(doc_type)
+    return lambda p, e: compare_custom(p, e, spec)
+
+
+def _get_critical_fn(doc_type: str):
+    """Return critical accuracy function for a doc_type."""
+    if doc_type in _CRITICAL_FN_BY_TYPE:
+        return _CRITICAL_FN_BY_TYPE[doc_type]
+    from invoicebot.utils.comparison import custom_critical_accuracy
+    from invoicebot.models.registry import get_registry
+    spec = get_registry().get(doc_type)
+    return lambda agg: custom_critical_accuracy(agg, spec)
+
+
+def _get_critical_set(doc_type: str) -> set[str]:
+    """Return set of critical field names for a doc_type."""
+    if doc_type in _CRITICAL_SET_BY_TYPE:
+        return _CRITICAL_SET_BY_TYPE[doc_type]
+    try:
+        from invoicebot.models.registry import get_registry
+        spec = get_registry().get(doc_type)
+        return set(spec.critical_fields)
+    except Exception:
+        return set()
+
+
+def _prompt_path_for_version(doc_type: str, version: str) -> tuple[Path, Path]:
+    """Resolve (main, fallback) prompt paths for a specific version."""
+    try:
+        from invoicebot.models.registry import get_registry
+        spec = get_registry().get(doc_type)
+        base_dir = spec.prompt_path.parent
+    except Exception:
+        base_dir = Path("config/prompts")
+    return (
+        base_dir / f"{doc_type}_{version}.txt",
+        base_dir / f"{doc_type}_simple.txt",
+    )
+
 # ---------------------------------------------------------------- benchmark helpers (v1.3)
 
 _COMPARE_FN_BY_TYPE = {
@@ -207,9 +352,27 @@ _PREFIX_TO_DOCTYPE = {
 
 
 def _expected_type_from_pdf(pdf: Path) -> str:
-    """Derive expected doc type from PDF filename prefix (RAC→invoice, etc.)."""
+    """Derive expected doc type from PDF filename prefix (RAC→invoice, etc.).
+
+    For custom types, the prefix is not in `_PREFIX_TO_DOCTYPE`. Look up
+    by number_prefix from registry (longest match wins).
+    """
     prefix = pdf.stem.split("-")[0]
-    return _PREFIX_TO_DOCTYPE.get(prefix, "invoice")
+    if prefix in _PREFIX_TO_DOCTYPE:
+        return _PREFIX_TO_DOCTYPE[prefix]
+    # Custom types: try number_prefix match from registry
+    try:
+        from invoicebot.models.registry import get_registry
+        registry = get_registry()
+        for spec in registry.list_custom():
+            if not spec.number_prefix:
+                continue
+            np = spec.number_prefix.rstrip("-")
+            if prefix == np:
+                return spec.name
+    except Exception:
+        pass
+    return "invoice"
 
 
 app = typer.Typer(
@@ -320,15 +483,15 @@ def simulate(
     if template != "mixed" and template not in {"A", "B", "C"}:
         console.print("[red]✗ --template must be A, B, C or 'mixed'[/red]")
         raise typer.Exit(code=2)
-    if doc_type not in {
-        "invoice", "contract", "quote", "receipt", "credit_note",
-        "purchase_order", "delivery_note", "proforma_invoice", "mixed",
-    }:
+    valid_types = {"mixed"} | set(_all_doc_types_including_custom())
+    if doc_type not in valid_types:
         console.print(
-            "[red]✗ --doc-type must be invoice, contract, quote, receipt, "
-            "credit_note, purchase_order, delivery_note, proforma_invoice "
-            "or mixed[/red]\n"
+            "[red]✗ --doc-type must be a built-in type, a custom type, "
+            "or 'mixed'[/red]\n"
             "[dim]   (note: 'auto' is only supported for `process`)[/dim]"
+        )
+        console.print(
+            f"[dim]   Known: {', '.join(sorted(valid_types))}[/dim]"
         )
         raise typer.Exit(code=2)
 
@@ -407,9 +570,13 @@ def process(
         else cfg.validation.confidence_threshold_review
     )
 
-    if doc_type not in ("auto",) + _ALL_DOC_TYPES:
+    if not _is_valid_doc_type(doc_type):
         console.print(
-            f"[red]✗ --doc-type must be auto, {', '.join(_ALL_DOC_TYPES)}[/red]"
+            f"[red]✗ --doc-type must be auto, a built-in type, "
+            f"or a registered custom type[/red]"
+        )
+        console.print(
+            f"[dim]   Known: {', '.join(_all_doc_types_including_custom())}[/dim]"
         )
         raise typer.Exit(code=2)
 
@@ -437,11 +604,14 @@ def process(
 
     # ---- Validate --prompt-version upfront (fail fast) ----
     if prompt_version is not None:
-        target_types = _ALL_DOC_TYPES if doc_type == "auto" else (doc_type,)
-        checks = [
-            (t, Path(f"config/prompts/{t}_{prompt_version}.txt"))
-            for t in target_types
-        ]
+        if doc_type == "auto":
+            target_types = _all_doc_types_including_custom()
+        else:
+            target_types = (doc_type,)
+        checks = []
+        for t in target_types:
+            main_p, _ = _prompt_path_for_version(t, prompt_version)
+            checks.append((t, main_p))
         missing = [(t, p) for t, p in checks if not p.exists()]
 
         def _list_available_prompts() -> None:
@@ -655,19 +825,18 @@ def process(
                         "llm": shared_llm,
                     }
                     if prompt_version is not None:
-                        llm_kwargs["prompt_path"] = Path(
-                            f"config/prompts/{effective_doc_type}_{prompt_version}.txt"
+                        main_p, fb_p = _prompt_path_for_version(
+                            effective_doc_type, prompt_version,
                         )
-                        llm_kwargs["fallback_prompt_path"] = Path(
-                            f"config/prompts/{effective_doc_type}_simple.txt"
-                        )
+                        llm_kwargs["prompt_path"] = main_p
+                        llm_kwargs["fallback_prompt_path"] = fb_p
 
                     llm_result = extract_document(
                         text, effective_doc_type, **llm_kwargs,
                     )
                     doc_obj = llm_result.document
-                    validate_fn = _VALIDATE_BY_TYPE[effective_doc_type]
-                    number_field = _NUMBER_FIELD_BY_TYPE[effective_doc_type]
+                    validate_fn = _get_validate_fn(effective_doc_type)
+                    number_field = _get_number_field(effective_doc_type)
                     log_id = getattr(doc_obj, number_field, "?") or "?"
 
                     doc_payload = doc_obj.model_dump(mode="json")
@@ -756,7 +925,11 @@ def process(
                 "proforma_invoice": None,
             }
             if doc_payload is not None:
-                payload[effective_doc_type] = doc_payload
+                if effective_doc_type in _ALL_DOC_TYPES:
+                    payload[effective_doc_type] = doc_payload
+                else:
+                    # v1.5: custom types stored in `custom` key
+                    payload["custom"] = doc_payload
             if doc_type_signals is not None:
                 payload["doc_type_signals"] = doc_type_signals
             if llm_meta:
@@ -779,9 +952,11 @@ def process(
 
             # Summary row (number + amount per doc type)
             if doc_payload is not None:
-                num_field, amt_field = _NUMBER_AMOUNT_FIELDS_BY_TYPE[effective_doc_type]
+                num_field, amt_field = _get_number_amount_fields(effective_doc_type)
                 row_number = doc_payload.get(num_field) or "–"
-                row_amount = doc_payload.get(amt_field) or "–"
+                row_amount = (
+                    doc_payload.get(amt_field) if amt_field else "–"
+                ) or "–"
             else:
                 row_number = "–"
                 row_amount = "–"
@@ -824,7 +999,15 @@ def _print_summary(rows: list[dict], stats: dict, total: int) -> None:
     type_colors = {
         "invoice": "blue", "contract": "magenta",
         "quote": "cyan", "receipt": "yellow", "credit_note": "green",
+        "purchase_order": "bright_yellow",
+        "delivery_note": "bright_cyan",
+        "proforma_invoice": "bright_magenta",
     }
+
+    def _type_style(dt: str) -> str:
+        if dt in type_colors:
+            return type_colors[dt]
+        return "bright_cyan"  # custom types
 
     for r in rows:
         ms = {"digital": "green", "ocr": "cyan", "needs_ocr": "yellow",
@@ -832,7 +1015,7 @@ def _print_summary(rows: list[dict], stats: dict, total: int) -> None:
         ls = {"ok": "green", "fail": "red", "no-ollama": "red",
               "too-short": "yellow", "skipped": "dim", "–": "dim"}.get(r["llm"], "white")
         vs = {"ok": "green", "review": "yellow", "–": "dim"}.get(r["validation"], "white")
-        ts = type_colors.get(r.get("doc_type", ""), "dim")
+        ts = _type_style(r.get("doc_type", ""))
         conf = r.get("confidence")
         conf_s = f"{conf:.2f}" if conf is not None else "–"
         t.add_row(
@@ -866,11 +1049,11 @@ def _print_summary(rows: list[dict], stats: dict, total: int) -> None:
     type_counts: dict[str, int] = {}
     for r in rows:
         dt = r.get("doc_type")
-        if dt in _DOC_TYPE_LABELS:
+        if dt:
             type_counts[dt] = type_counts.get(dt, 0) + 1
-    for dt in _ALL_DOC_TYPES:
+    for dt in _all_doc_types_including_custom():
         if dt in type_counts:
-            label, color = _DOC_TYPE_LABELS[dt]
+            label, color = _get_doc_type_label(dt)
             summary.add_row(f"{label}:", f"[{color}]{type_counts[dt]}[/{color}]")
 
     console.print()
@@ -1230,6 +1413,55 @@ def _show_validation(val: dict) -> None:
         vt.add_row("approved at", val.get("approved_at", "–"))
     console.print(vt)
 
+def _show_custom(payload: dict, doc_type: str) -> None:
+    """Show a custom type record via registry spec."""
+    try:
+        from invoicebot.models.registry import get_registry
+        spec = get_registry().get(doc_type)
+        title = f"📄 {spec.display_name}"
+    except Exception:
+        spec = None
+        title = f"📄 {doc_type}"
+
+    number_field = _get_number_field(doc_type)
+    number = payload.get(number_field, "") if number_field else ""
+    if number:
+        title += f" {number}"
+
+    if spec is None:
+        # Fallback – just show raw dict
+        console.print(title)
+        console.print(payload)
+        return
+
+    t = Table(title=title)
+    t.add_column("Field", style="cyan")
+    t.add_column("Value")
+    for f in spec.fields:
+        if f.type == "list":
+            continue  # handled below
+        val = payload.get(f.name)
+        t.add_row(f.name, str(val) if val is not None else "–")
+    console.print(t)
+
+    # List fields
+    for f in spec.fields:
+        if f.type != "list":
+            continue
+        lines = payload.get(f.name) or []
+        if not lines:
+            continue
+        lt = Table(title=f.name.replace("_", " ").title())
+        lt.add_column("#", justify="right", style="dim")
+        for ifname in f.item_fields:
+            lt.add_column(ifname.replace("_", " ").title())
+        for i, line in enumerate(lines, start=1):
+            row = [str(i)]
+            for ifname in f.item_fields:
+                v = line.get(ifname) if isinstance(line, dict) else None
+                row.append(str(v) if v is not None else "–")
+            lt.add_row(*row)
+        console.print(lt)
 
 @app.command()
 def show(doc_id: str = typer.Argument(..., help="Document ID (short hash)")) -> None:
@@ -1255,6 +1487,22 @@ def show(doc_id: str = typer.Argument(..., help="Document ID (short hash)")) -> 
         "delivery_note": ("delivery_note", _show_delivery_note),
         "proforma_invoice": ("proforma_invoice", _show_proforma_invoice),
     }
+
+    # Custom type – display via registry spec (record_doc_type not in payload_map
+    # AND payload is stored in `custom` dict)
+    if record_doc_type not in payload_map and data.get("custom"):
+        _show_custom(data["custom"], record_doc_type)
+        val = data.get("validation")
+        if val:
+            _show_validation(val)
+        if data.get("llm"):
+            console.print(
+                f"\n[dim]Model: {data['llm']['model']} · "
+                f"Prompt: {data['llm']['prompt_version']} · "
+                f"{data['llm']['duration_ms']} ms · "
+                f"retries: {data['llm']['retries']}[/dim]"
+            )
+        return
 
     # Try the recorded doc_type first; fall back to detecting populated payload
     key, show_fn = payload_map.get(record_doc_type, (None, None))
@@ -1362,6 +1610,20 @@ def review_list() -> None:
             number = pf.get("proforma_number", "–")
             party = pf.get("vendor_name", "–")
             amount = pf.get("amount_gross", "–")
+        elif isinstance(data.get("custom"), dict):
+            # Custom type
+            custom = data["custom"]
+            num_field = _get_number_field(rec_type)
+            number = custom.get(num_field, "–") if num_field else "–"
+            # Try to find a name-like field for display
+            party = "–"
+            for k in ("employee_name", "customer_name", "vendor_name",
+                      "title", "service_name"):
+                if custom.get(k):
+                    party = custom[k]
+                    break
+            _, amt_field = _get_number_amount_fields(rec_type)
+            amount = custom.get(amt_field, "–") if amt_field else "–"
         else:
             inv = data.get("invoice", {}) or {}
             number = inv.get("invoice_number", "–")
@@ -1505,10 +1767,13 @@ def export(
         )
         raise typer.Exit(code=2)
 
-    if doc_type not in (*_ALL_DOC_TYPES, "all"):
+    if doc_type not in ("all",) and not _is_valid_doc_type(doc_type):
         console.print(
-            f"[red]✗ --doc-type must be "
-            f"{', '.join(_ALL_DOC_TYPES)}, or all[/red]"
+            f"[red]✗ --doc-type must be a built-in type, a custom type, "
+            f"or 'all'[/red]"
+        )
+        console.print(
+            f"[dim]   Known: {', '.join(_all_doc_types_including_custom())} [/dim]"
         )
         raise typer.Exit(code=2)
 
@@ -1520,7 +1785,7 @@ def export(
         formats = {fmt}
 
     if doc_type == "all":
-        doc_types_to_export = list(_ALL_DOC_TYPES)
+        doc_types_to_export = list(_all_doc_types_including_custom())
     else:
         doc_types_to_export = [doc_type]
 
@@ -1561,7 +1826,7 @@ def export(
             if not records:
                 continue
 
-            default_prefix = _FILE_PREFIX_BY_TYPE[dt]
+            default_prefix = _get_file_prefix(dt)
             if doc_type == "all":
                 this_base = (
                     f"{name}_{default_prefix}" if name
@@ -1690,6 +1955,38 @@ def export(
             breakdown_lines.append(
                 f"{len(records)} credit note(s), {items} line item(s)"
             )
+        elif dt == "purchase_order":
+            items = sum(
+                len(r.get("purchase_order", {}).get("lines") or [])
+                for r in records
+            )
+            breakdown_lines.append(
+                f"{len(records)} purchase order(s), {items} line item(s)"
+            )
+        elif dt == "delivery_note":
+            items = sum(
+                len(r.get("delivery_note", {}).get("lines") or [])
+                for r in records
+            )
+            breakdown_lines.append(
+                f"{len(records)} delivery note(s), {items} line item(s)"
+            )
+        elif dt == "proforma_invoice":
+            items = sum(
+                len(r.get("proforma_invoice", {}).get("lines") or [])
+                for r in records
+            )
+            breakdown_lines.append(
+                f"{len(records)} pro-forma invoice(s), {items} line item(s)"
+            )
+        else:
+            # Custom type
+            items = sum(
+                len(r.get("custom", {}).get("lines") or []) for r in records
+            )
+            breakdown_lines.append(
+                f"{len(records)} {dt}(s), {items} line item(s)"
+            )
     if breakdown_lines:
         console.print("\n[dim]" + " · ".join(breakdown_lines) + "[/dim]")
 
@@ -1700,16 +1997,27 @@ def _load_exportable_records(
 ) -> list[dict]:
     """Load records matching the given doc_type.
 
-    - "invoice" | "contract" | "quote" | "receipt" | "credit_note":
-        records where the corresponding key is a non-null dict
-    - "all": records where any of the 5 keys is a non-null dict
+    - Built-in type: records where ``record[doc_type]`` is a dict
+    - Custom type: records where ``record["custom"]`` is a dict AND
+      ``record["doc_type"] == doc_type``
+    - "all": records where any built-in OR ``custom`` is a dict
     """
-    if doc_type not in (*_ALL_DOC_TYPES, "all"):
-        raise ValueError(f"Invalid doc_type: {doc_type!r}")
+    if doc_type != "all" and doc_type not in _ALL_DOC_TYPES:
+        # Might be a custom type
+        try:
+            from invoicebot.models.registry import get_registry
+            registry = get_registry()
+            if not registry.has(doc_type) or registry.get(doc_type).is_builtin:
+                raise ValueError(f"Unknown doc_type: {doc_type!r}")
+        except ValueError:
+            raise
+        except Exception as exc:
+            raise ValueError(f"Unknown doc_type: {doc_type!r}") from exc
 
     records: list[dict] = []
     skipped_no_doc = 0
     skipped_corrupt = 0
+    is_builtin = doc_type in _ALL_DOC_TYPES
 
     for folder in folders:
         if not folder.exists():
@@ -1723,11 +2031,23 @@ def _load_exportable_records(
                 continue
 
             if doc_type == "all":
-                if not any(isinstance(data.get(k), dict) for k in _ALL_DOC_TYPES):
+                has_builtin = any(
+                    isinstance(data.get(k), dict) for k in _ALL_DOC_TYPES
+                )
+                has_custom = isinstance(data.get("custom"), dict)
+                if not (has_builtin or has_custom):
+                    skipped_no_doc += 1
+                    continue
+            elif is_builtin:
+                if not isinstance(data.get(doc_type), dict):
                     skipped_no_doc += 1
                     continue
             else:
-                if not isinstance(data.get(doc_type), dict):
+                # Custom type
+                if not isinstance(data.get("custom"), dict):
+                    skipped_no_doc += 1
+                    continue
+                if data.get("doc_type") != doc_type:
                     skipped_no_doc += 1
                     continue
 
@@ -1739,7 +2059,7 @@ def _load_exportable_records(
 
     if skipped_no_doc:
         logger.info(
-            "Skipped {} record(s) without matching doc_type", skipped_no_doc
+            "Skipped {} record(s) without matching doc_type", skipped_no_doc,
         )
     if skipped_corrupt:
         logger.warning("Skipped {} corrupt record(s)", skipped_corrupt)
@@ -1773,10 +2093,14 @@ def benchmark(
     if not (0.0 < threshold <= 1.0):
         console.print("[red]✗ --threshold must be in (0.0, 1.0][/red]")
         raise typer.Exit(code=2)
-    if doc_type not in (*_ALL_DOC_TYPES, "mixed"):
+    valid_bench_types = {"mixed"} | set(_all_doc_types_including_custom())
+    if doc_type not in valid_bench_types:
         console.print(
-            f"[red]✗ --doc-type must be "
-            f"{', '.join(_ALL_DOC_TYPES)}, or mixed[/red]"
+            "[red]✗ --doc-type must be a built-in type, a custom type, "
+            "or 'mixed'[/red]"
+        )
+        console.print(
+            f"[dim]   Known: {', '.join(sorted(valid_bench_types))}[/dim]"
         )
         raise typer.Exit(code=2)
 
@@ -1916,7 +2240,7 @@ def benchmark(
 
     per_record: list[dict[str, float]] = []
     for r in results:
-        compare_fn = _COMPARE_FN_BY_TYPE[r["doc_type"]]
+        compare_fn = _get_compare_fn(r["doc_type"])
         per_record.append(compare_fn(r["predicted"], r["expected"]))
 
     agg = aggregate_accuracy(per_record)
@@ -1927,12 +2251,12 @@ def benchmark(
         measured_types = {r["doc_type"] for r in results}
         critical = {}
         for dt in measured_types:
-            fn = _CRITICAL_FN_BY_TYPE[dt]
+            fn = _get_critical_fn(dt)
             for k, v in fn(agg).items():
                 if k in agg:
                     critical[k] = v
     else:
-        fn = _CRITICAL_FN_BY_TYPE[doc_type]
+        fn = _get_critical_fn(doc_type)
         critical = fn(agg)
 
     worst_critical = min(critical.values()) if critical else 0.0
@@ -2004,7 +2328,7 @@ def _print_benchmark(
         for s in _CRITICAL_SET_BY_TYPE.values():
             critical_fields_set |= s
     else:
-        critical_fields_set = _CRITICAL_SET_BY_TYPE.get(doc_type, set())
+        critical_fields_set = _get_critical_set(doc_type)
 
     # --- per-field accuracy table (worst first)
     t = Table(title=f"📊 Field-level accuracy ({len(results)} document(s))")
@@ -2060,7 +2384,7 @@ def _print_benchmark(
         vt.add_column("Duration", justify="right", style="dim")
         vt.add_column("Retries", justify="right", style="dim")
         for r in results:
-            compare_fn = _COMPARE_FN_BY_TYPE[r["doc_type"]]
+            compare_fn = _get_compare_fn(r["doc_type"])
             fields = compare_fn(r["predicted"], r["expected"])
             acc = sum(fields.values()) / len(fields)
             color = (
@@ -2227,6 +2551,252 @@ def _check_tesseract_langs(tess_cmd: str | None) -> tuple[bool, str]:
         return has_slv, f"{len(langs)} lang(s): {', '.join(flags)}"
     except Exception as exc:
         return False, f"error ({exc})"
+# ---------------------------------------------------------------------- types
+
+@app.command()
+def types(
+    verbose: bool = typer.Option(False, "--verbose", "-v",
+                                  help="Show field counts + prompt paths"),
+    custom_only: bool = typer.Option(False, "--custom",
+                                      help="Only custom types"),
+    builtin_only: bool = typer.Option(False, "--builtin",
+                                       help="Only built-in types"),
+) -> None:
+    """List all registered document types (built-in + custom)."""
+    _bootstrap()
+    from invoicebot.models.registry import get_registry
+
+    registry = get_registry()
+
+    if custom_only:
+        _print_types_section("Custom", registry.list_custom(), verbose)
+        return
+    if builtin_only:
+        _print_types_section("Built-in", registry.list_builtin(), verbose)
+        return
+
+    total = len(registry.list_all())
+    console.print(f"[bold cyan]📋 Registered document types ({total})[/bold cyan]")
+    _print_types_section("Built-in", registry.list_builtin(), verbose)
+    _print_types_section(
+        "Custom", registry.list_custom(), verbose,
+        note="from config/custom_types/",
+    )
+
+
+def _print_types_section(
+    section: str,
+    specs: list,
+    verbose: bool,
+    note: str = "",
+) -> None:
+    """Print one section of types table."""
+    console.print(f"\n[bold]{section}[/bold] ({len(specs)})"
+                  + (f" [dim]– {note}[/dim]" if note else ""))
+
+    if not specs:
+        console.print("  [dim](none)[/dim]")
+        return
+
+    t = Table(show_header=True)
+    t.add_column("ID", style="cyan")
+    t.add_column("Display Name")
+    t.add_column("Fields", justify="right", style="dim")
+    if verbose:
+        t.add_column("Prompt", style="dim")
+        t.add_column("Signals", justify="right", style="dim")
+
+    for spec in specs:
+        row = [
+            spec.name,
+            spec.display_name,
+            str(len(spec.fields)) if spec.fields else "–",
+        ]
+        if verbose:
+            row.append(str(spec.prompt_path))
+            row.append(str(len(spec.detection_signals)))
+        t.add_row(*row)
+
+    console.print(t)
+
+# ---------------------------------------------------------------------- scaffold
+
+@app.command("types-scaffold")
+def types_scaffold(
+    name: str = typer.Argument(..., help="Custom type name (lowercase identifier)."),
+    display_name: str | None = typer.Option(None, "--display-name"),
+    force: bool = typer.Option(False, "--force", "-f",
+                                help="Overwrite existing files."),
+) -> None:
+    """Generate starter YAML + prompts for a new custom type."""
+    _bootstrap()
+
+    # Validate name
+    if not name.isidentifier() or name != name.lower():
+        console.print(
+            f"[red]✗ Invalid name: {name!r}. "
+            f"Must be lowercase Python identifier (e.g. 'my_doc_type').[/red]"
+        )
+        raise typer.Exit(code=2)
+
+    from invoicebot.models.registry import BUILTIN_TYPE_NAMES
+    if name in BUILTIN_TYPE_NAMES:
+        console.print(
+            f"[red]✗ {name!r} is a built-in type name. Pick a different name.[/red]"
+        )
+        raise typer.Exit(code=2)
+
+    cfg = get_config()
+    custom_types_dir = Path(cfg.custom_types.folder)
+    prompts_dir = Path("config/prompts/custom")
+
+    yaml_path = custom_types_dir / f"{name}.yaml"
+    prompt_path = prompts_dir / f"{name}_v1.0.txt"
+    fallback_path = prompts_dir / f"{name}_simple.txt"
+
+    for p in (yaml_path, prompt_path, fallback_path):
+        if p.exists() and not force:
+            console.print(
+                f"[red]✗ File exists: {p} (use --force to overwrite)[/red]"
+            )
+            raise typer.Exit(code=2)
+
+    display = display_name or name.replace("_", " ").title()
+
+    custom_types_dir.mkdir(parents=True, exist_ok=True)
+    prompts_dir.mkdir(parents=True, exist_ok=True)
+
+    yaml_path.write_text(_scaffold_yaml(name, display), encoding="utf-8")
+    prompt_path.write_text(_scaffold_prompt(name, display), encoding="utf-8")
+    fallback_path.write_text(_scaffold_simple_prompt(name, display), encoding="utf-8")
+
+    console.print(Panel.fit(
+        f"[green]✓ Scaffold created[/green]\n\n"
+        f"  YAML:            {yaml_path}\n"
+        f"  Prompt:          {prompt_path}\n"
+        f"  Fallback prompt: {fallback_path}\n\n"
+        f"[bold]Next steps:[/bold]\n"
+        f"  1. Edit the YAML to match your document fields\n"
+        f"  2. Edit the prompt template\n"
+        f"  3. Restart the CLI (registry loads at startup)\n"
+        f"  4. Run: invoicebot types\n"
+        f"  5. Try: invoicebot simulate --doc-type {name}",
+        title="📝 Scaffold",
+    ))
+
+
+def _scaffold_yaml(name: str, display: str) -> str:
+    return f'''# SmartDoc v1.5 – Custom document type: {display}
+# Generated by `invoicebot types scaffold`
+
+name: {name}
+display_name: "{display}"
+description: "TODO: describe what this document type represents"
+
+number_field: {name}_number
+number_prefix: "DOC-"
+number_format: "DOC-YYYY-NNNN"
+
+fields:
+  - name: {name}_number
+    type: str
+    required: true
+  - name: {name}_date
+    type: date
+    required: true
+  - name: title
+    type: str
+    required: true
+  - name: amount
+    type: decimal
+    required: false
+  - name: currency
+    type: str
+    required: false
+    default: "EUR"
+  - name: notes
+    type: str
+    required: false
+  - name: lines
+    type: list
+    item_fields: [description, quantity, amount]
+
+critical_fields:
+  - {name}_number
+  - {name}_date
+  - title
+
+rules:
+  - type: line_sum
+    lines_field: lines
+    lines_amount_field: amount
+    target_field: amount
+  - type: non_negative
+    fields: [amount]
+
+detection_signals:
+  - "\\\\b{name.replace('_', ' ')}\\\\b"
+  - "\\\\b{name}_number\\\\b"
+
+simulator:
+  line_count: [1, 5]
+
+prompt_path: "config/prompts/custom/{name}_v1.0.txt"
+fallback_prompt_path: "config/prompts/custom/{name}_simple.txt"
+'''
+
+
+def _scaffold_prompt(name: str, display: str) -> str:
+    return f'''Extract {display} data from the text below and return ONLY a valid JSON object.
+
+RULES:
+1. Return JSON with the exact keys shown in the schema. No extra fields.
+2. If a field cannot be found, use null (never invent values).
+3. Convert dates to ISO format YYYY-MM-DD.
+4. Convert amounts to decimal numbers with a dot.
+
+SCHEMA (edit to match your YAML fields):
+{{
+  "{name}_number": "string",
+  "{name}_date": "YYYY-MM-DD",
+  "title": "string",
+  "amount": 0.00,
+  "currency": "EUR",
+  "notes": "string or null",
+  "lines": [
+    {{"description": "string", "quantity": 0, "amount": 0.00}}
+  ]
+}}
+
+{display.upper()} TEXT:
+---
+{{{name}_text}}
+---
+
+Return ONLY a JSON object, without markdown tags. JSON:
+'''
+
+
+def _scaffold_simple_prompt(name: str, display: str) -> str:
+    return f'''Extract {display} data from the text below. Return ONLY valid JSON.
+
+Fields: {name}_number (required), {name}_date (YYYY-MM-DD, required),
+title (required), amount (number), currency (default EUR),
+notes (string or null), lines (array of {{description, quantity, amount}}).
+
+Rules:
+- Missing → null
+- Dates: ISO YYYY-MM-DD.
+- Amounts: decimal with dot.
+
+TEXT:
+---
+{{{name}_text}}
+---
+
+JSON:
+'''
+
 # ---------------------------------------------------------------------- doctor
 
 @app.command()
@@ -2334,6 +2904,27 @@ def doctor() -> None:
     else:
         _line("IMAP", False, "not configured (see docs/SETUP_GMAIL.md)")
 
+    # --- Custom types
+    try:
+        from invoicebot.models.registry import get_registry
+        registry = get_registry()
+        custom = registry.custom_types()
+        folder = Path(get_config().custom_types.folder)
+        folder_ok = folder.exists()
+        _line(
+            "Custom types folder", folder_ok,
+            f"{folder} ({len(list(folder.glob('*.yaml'))) if folder_ok else 0} yaml)",
+        )
+        if custom:
+            _line(
+                "Custom types loaded", True,
+                f"{len(custom)}: {', '.join(custom)}",
+            )
+        else:
+            _line("Custom types loaded", True, "(none – add YAMLs to config/custom_types/)")
+    except Exception as exc:
+        _line("Custom types", False, f"{type(exc).__name__}: {exc}")
+
     _line("config file", Path("config/config.yaml").exists(), "config/config.yaml")
     _line(".env file", Path(".env").exists(), ".env (optional)")
 
@@ -2382,6 +2973,7 @@ def doctor() -> None:
                     "GSheets connection", False,
                     f"{type(exc).__name__}: {exc}",
                 )
+                    
         else:
             _line(
                 "GSheets credentials", False,
