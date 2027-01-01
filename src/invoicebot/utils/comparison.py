@@ -718,3 +718,84 @@ def proforma_invoice_critical_accuracy(
 ) -> dict[str, float]:
     """Subset of aggregated accuracies for PF critical fields."""
     return {f: aggregated.get(f, 0.0) for f in PF_CRITICAL_FIELDS}
+
+
+
+# ====================================================================
+# Custom type comparison (v1.5)
+# ====================================================================
+
+
+def compare_custom(
+    predicted: dict,
+    expected: dict,
+    spec,  # DocumentTypeSpec
+    *,
+    amount_tolerance: Decimal = AMOUNT_TOLERANCE,
+) -> dict[str, float]:
+    """Compare custom type documents using spec.fields as guide.
+
+    For ``list`` fields:
+      - ``{field}_count`` – exact count match
+      - ``{field}_match`` – fraction of items matched by first field (usually description)
+
+    For ``decimal``: amount tolerance.
+    For ``int``: exact equality (both None → 1.0).
+    For ``str``/``date``: string equality (after strip).
+    """
+    results: dict[str, float] = {}
+
+    for field in spec.fields:
+        name = field.name
+        ftype = field.type
+
+        if ftype == "list":
+            pv = predicted.get(name) or []
+            ev = expected.get(name) or []
+            results[f"{name}_count"] = 1.0 if len(pv) == len(ev) else 0.0
+            if ev:
+                n = len(ev)
+                matched = 0
+                key_field = (
+                    field.item_fields[0] if field.item_fields else "description"
+                )
+                for i in range(min(len(pv), n)):
+                    pl = pv[i] if isinstance(pv[i], dict) else pv[i].model_dump()
+                    el = ev[i] if isinstance(ev[i], dict) else ev[i].model_dump()
+                    if _strings_equal(pl.get(key_field), el.get(key_field)):
+                        matched += 1
+                results[f"{name}_match"] = matched / n
+            else:
+                results[f"{name}_match"] = 1.0
+
+        elif ftype == "decimal":
+            results[name] = 1.0 if _amounts_equal(
+                predicted.get(name), expected.get(name), amount_tolerance
+            ) else 0.0
+
+        elif ftype == "int":
+            pv = predicted.get(name)
+            ev = expected.get(name)
+            if pv is None and ev is None:
+                results[name] = 1.0
+            else:
+                try:
+                    results[name] = 1.0 if int(pv) == int(ev) else 0.0
+                except (TypeError, ValueError):
+                    results[name] = 0.0
+
+        else:
+            # str / date
+            results[name] = 1.0 if _strings_equal(
+                predicted.get(name), expected.get(name)
+            ) else 0.0
+
+    return results
+
+
+def custom_critical_accuracy(
+    aggregated: dict[str, float],
+    spec,  # DocumentTypeSpec
+) -> dict[str, float]:
+    """Subset of aggregated accuracies for custom type critical fields."""
+    return {f: aggregated.get(f, 0.0) for f in spec.critical_fields}
