@@ -738,13 +738,13 @@ def test_csv_credit_note(tmp_path: Path):
 
 def test_invalid_doc_type_raises_excel(tmp_path: Path):
     out = tmp_path / "bad.xlsx"
-    with pytest.raises(ValueError, match="Invalid doc_type"):
+    with pytest.raises(ValueError, match="Unknown doc_type"):
         export_to_excel([], out, doc_type="bogus")
 
 
 def test_invalid_doc_type_raises_csv(tmp_path: Path):
     out = tmp_path / "bad.csv"
-    with pytest.raises(ValueError, match="Invalid doc_type"):
+    with pytest.raises(ValueError, match="Unknown doc_type"):
         export_to_csv([], out, doc_type="bogus")
 
 
