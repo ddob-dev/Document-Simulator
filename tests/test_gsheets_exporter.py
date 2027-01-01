@@ -407,7 +407,7 @@ def test_gsheets_contract_worksheet_not_found_creates(tmp_path: Path):
 
 def test_gsheets_invalid_doc_type(tmp_path: Path):
     cfg = _config(tmp_path)
-    with pytest.raises(GSheetsError, match="Invalid doc_type"):
+    with pytest.raises(GSheetsError, match="Unknown doc_type"):
         export_to_gsheets([], cfg, doc_type="bogus")
 
 
@@ -537,7 +537,3 @@ def test_gsheets_receipt_dry_run(tmp_path: Path):
     assert result.lines_written == 0
 
 
-def test_gsheets_invalid_doc_type(tmp_path: Path):
-    cfg = _config(tmp_path)
-    with pytest.raises(GSheetsError, match="Invalid doc_type"):
-        export_to_gsheets([], cfg, doc_type="bogus")
