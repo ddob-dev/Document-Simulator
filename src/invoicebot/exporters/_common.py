@@ -823,3 +823,217 @@ def build_proforma_invoice_item_rows(record: dict) -> list[list[Any]]:
             to_float(line.get("total")),
         ])
     return rows
+
+
+
+# ====================================================================
+# Custom type helpers (v1.5)
+# ====================================================================
+
+# Standard metadata columns added to every custom type header sheet
+STANDARD_META_FIELDS: list[tuple[str, str]] = [
+    ("doc_id",         "doc_id"),
+    ("source_file",    "source_file"),
+    ("processed_at",   "processed_at"),
+    ("confidence",     "confidence"),
+    ("needs_review",   "needs_review"),
+    ("warnings",       "warnings"),
+    ("model",          "model"),
+    ("prompt_version", "prompt_version"),
+]
+
+# Known numeric / date item field names (heuristic for formatting)
+_CUSTOM_NUMERIC_ITEM_NAMES: frozenset[str] = frozenset({
+    "amount", "unit_price", "total", "hours", "quantity",
+})
+
+_CUSTOM_DATE_ITEM_NAMES: frozenset[str] = frozenset({"date"})
+
+
+def _get_custom_spec(doc_type: str):
+    """Get custom type spec from registry. Raises ValueError if not custom."""
+    from invoicebot.models.registry import get_registry
+
+    registry = get_registry()
+    if not registry.has(doc_type):
+        raise ValueError(
+            f"Unknown doc_type: {doc_type!r}. "
+            f"Known: {sorted(registry.known_types())}"
+        )
+    spec = registry.get(doc_type)
+    if spec.is_builtin:
+        raise ValueError(
+            f"doc_type {doc_type!r} is a built-in type, not custom. "
+            f"Use the built-in exporter path."
+        )
+    return spec
+
+
+def _get_custom_payload(record: dict, doc_type: str) -> dict:
+    """Extract custom payload from record (v1.5 canonical or v1.4 fallback).
+
+    - v1.5 canonical: ``record["custom"] = {...}``
+    - v1.4 compat: ``record[doc_type] = {...}`` (e.g. record["expense_report"])
+    """
+    if isinstance(record.get("custom"), dict):
+        return record["custom"]
+    if isinstance(record.get(doc_type), dict):
+        return record[doc_type]
+    return {}
+
+
+def get_custom_display_name(doc_type: str) -> str:
+    """Return display_name for custom type (used for sheet/tab names)."""
+    return _get_custom_spec(doc_type).display_name
+
+
+def get_custom_header_fields(doc_type: str) -> list[tuple[str, str]]:
+    """Return (key, label) for custom type header sheet.
+
+    - Non-list fields: ``(name, name)``
+    - List field: replaced by ``(<name>_count, <name>_count)``
+    - Appends ``STANDARD_META_FIELDS``
+    """
+    spec = _get_custom_spec(doc_type)
+    fields: list[tuple[str, str]] = []
+    for f in spec.fields:
+        if f.type == "list":
+            count_key = f"{f.name}_count"
+            fields.append((count_key, count_key))
+        else:
+            fields.append((f.name, f.name))
+    return fields + list(STANDARD_META_FIELDS)
+
+
+def get_custom_item_fields(doc_type: str) -> list[str] | None:
+    """Return item field names for custom type, or None if no list field.
+
+    Prefix: ``doc_id``, ``<number_field>``, ``line_no``, then item_fields.
+    """
+    spec = _get_custom_spec(doc_type)
+    for f in spec.fields:
+        if f.type == "list":
+            return ["doc_id", spec.number_field, "line_no"] + list(f.item_fields)
+    return None
+
+
+def build_custom_header_row(record: dict, doc_type: str) -> list:
+    """Build one header row for a custom type record."""
+    spec = _get_custom_spec(doc_type)
+    doc = _get_custom_payload(record, doc_type)
+    validation = record.get("validation") or {}
+    llm = record.get("llm") or {}
+    doc_id = record.get("doc_id", "")
+
+    row: list = []
+    for f in spec.fields:
+        if f.type == "list":
+            row.append(len(doc.get(f.name) or []))
+            continue
+        val = doc.get(f.name)
+        if f.type == "date" and val:
+            val = to_date(val)
+        elif f.type == "decimal" and val is not None:
+            val = to_float(val)
+        row.append(val)
+
+    row.extend([
+        doc_id,
+        basename(record.get("source_path")),
+        to_datetime(record.get("extracted_at")),
+        to_float(validation.get("confidence")),
+        bool(validation.get("needs_review", False)),
+        join_warnings(validation.get("warnings")),
+        llm.get("model", ""),
+        llm.get("prompt_version", ""),
+    ])
+    return row
+
+
+def build_custom_item_rows(record: dict, doc_type: str) -> list[list]:
+    """Build 0..N item rows for a custom type record."""
+    spec = _get_custom_spec(doc_type)
+    doc = _get_custom_payload(record, doc_type)
+    doc_id = record.get("doc_id", "")
+    number = doc.get(spec.number_field, "")
+
+    rows: list[list] = []
+    for f in spec.fields:
+        if f.type != "list":
+            continue
+        for idx, line in enumerate(doc.get(f.name) or [], start=1):
+            row: list = [doc_id, number, idx]
+            for ifname in f.item_fields:
+                val = (
+                    line.get(ifname) if isinstance(line, dict)
+                    else getattr(line, ifname, None)
+                )
+                lower = ifname.lower()
+                if lower in _CUSTOM_DATE_ITEM_NAMES and val:
+                    val = to_date(val)
+                elif lower in _CUSTOM_NUMERIC_ITEM_NAMES and val is not None:
+                    val = to_float(val)
+                row.append(val)
+            rows.append(row)
+        break  # only one list field supported in v1.5
+    return rows
+
+
+def get_custom_csv_fields(doc_type: str) -> list[str]:
+    """Return CSV field names (keys) for custom type.
+
+    List fields expand to ``<field>_count`` + ``<field>_json``.
+    """
+    spec = _get_custom_spec(doc_type)
+    fields: list[str] = []
+    for f in spec.fields:
+        if f.type == "list":
+            fields.append(f"{f.name}_count")
+            fields.append(f"{f.name}_json")
+        else:
+            fields.append(f.name)
+    fields.extend(k for k, _ in STANDARD_META_FIELDS)
+    return fields
+
+
+def build_custom_csv_row(record: dict, doc_type: str) -> dict:
+    """Build CSV row dict for custom type. Empty dict if no payload."""
+    spec = _get_custom_spec(doc_type)
+    doc = _get_custom_payload(record, doc_type)
+    if not doc:
+        return {}
+
+    validation = record.get("validation") or {}
+    llm = record.get("llm") or {}
+    doc_id = record.get("doc_id", "")
+
+    row: dict = {}
+    for f in spec.fields:
+        if f.type == "list":
+            lines = doc.get(f.name) or []
+            row[f"{f.name}_count"] = len(lines)
+            row[f"{f.name}_json"] = json.dumps(
+                lines, ensure_ascii=False, separators=(",", ":"), default=str,
+            )
+        else:
+            val = doc.get(f.name)
+            if f.type == "date" and val:
+                # ISO date string
+                if hasattr(val, "isoformat"):
+                    val = val.isoformat()
+                else:
+                    val = str(val)
+            elif f.type == "decimal" and val is not None:
+                val = str(val)
+            row[f.name] = val
+
+    row["doc_id"] = doc_id
+    row["source_file"] = basename(record.get("source_path"))
+    row["processed_at"] = record.get("extracted_at", "")
+    row["confidence"] = validation.get("confidence", "")
+    row["needs_review"] = "true" if validation.get("needs_review") else "false"
+    row["warnings"] = join_warnings(validation.get("warnings"))
+    row["model"] = llm.get("model", "")
+    row["prompt_version"] = llm.get("prompt_version", "")
+
+    return row
