@@ -206,20 +206,24 @@ def _apply_header_formats(
     amount_fields: tuple[str, ...],
     int_fields: tuple[str, ...] = (),
 ) -> None:
-    """Apply number/date formats to the header sheet columns."""
-    for col_idx, (_, field) in enumerate(header_fields, start=1):
+    """Apply number/date formats to the header sheet columns.
+
+    Uses the field KEY (not label) for matching – this works for both
+    built-in types (key == label) and custom types (label is Title Case).
+    """
+    for col_idx, (field_key, _label) in enumerate(header_fields, start=1):
         letter = get_column_letter(col_idx)
         for row_idx in range(2, header_row_count + 2):
             cell = ws_headers[f"{letter}{row_idx}"]
-            if field in amount_fields:
+            if field_key in amount_fields:
                 cell.number_format = FMT_NUMBER
-            elif field in int_fields:
+            elif field_key in int_fields:
                 cell.number_format = FMT_INT
-            elif field in date_fields:
+            elif field_key in date_fields:
                 cell.number_format = FMT_DATE
-            elif field == "processed_at":
+            elif field_key == "processed_at":
                 cell.number_format = FMT_DATETIME
-            elif field == "confidence":
+            elif field_key == "confidence":
                 cell.number_format = FMT_PERCENT
 
 
@@ -233,20 +237,19 @@ def export_to_excel(
 ) -> Path:
     """Write records to an .xlsx file with sheets matching the doc_type.
 
-    Args:
-        records: Iterable of raw record dicts.
-        output_path: Destination ``.xlsx`` path (parent dirs created).
-        doc_type: "invoice" | "contract" | "quote" | "receipt" | "credit_note".
-            Receipt produces a single sheet (no items); others produce two.
-
-    Returns:
-        The output path.
+    Supports built-in types (config-driven) and custom types (registry-driven).
     """
-    if doc_type not in _EXCEL_CONFIG:
-        raise ValueError(
-            f"Invalid doc_type: {doc_type!r}. Use one of: {_VALID_DOC_TYPES}."
-        )
+    if doc_type in _EXCEL_CONFIG:
+        return _export_builtin_excel(records, output_path, doc_type)
+    return _export_custom_excel(records, output_path, doc_type)
 
+
+def _export_builtin_excel(
+    records: Iterable[dict],
+    output_path: Path,
+    doc_type: str,
+) -> Path:
+    """Export a built-in type (config-driven)."""
     cfg = _EXCEL_CONFIG[doc_type]
     payload_key = cfg["payload_key"]
     header_builder = cfg["header_builder"]
@@ -312,6 +315,103 @@ def export_to_excel(
         for row_idx in range(2, line_row_count + 2):
             for col_idx in numeric_col_indices:
                 ws_lines.cell(row=row_idx, column=col_idx).number_format = FMT_NUMBER
+
+    _auto_width(ws_headers)
+    if ws_lines is not None:
+        _auto_width(ws_lines)
+
+    wb.save(output_path)
+    logger.info(
+        "Excel exported ({}): {} ({} headers, {} items)",
+        doc_type, output_path, header_row_count, line_row_count,
+    )
+    return output_path
+
+
+
+# ---------------------------------------------------------------- custom types (v1.5)
+
+
+def _export_custom_excel(
+    records: Iterable[dict],
+    output_path: Path,
+    doc_type: str,
+) -> Path:
+    """Export a custom type (registry-driven)."""
+    from ._common import (
+        _get_custom_payload,
+        build_custom_header_row,
+        build_custom_item_rows,
+        get_custom_display_name,
+        get_custom_header_fields,
+        get_custom_item_fields,
+        _get_custom_spec,
+    )
+
+    spec = _get_custom_spec(doc_type)
+    header_fields = get_custom_header_fields(doc_type)
+    item_fields = get_custom_item_fields(doc_type)
+
+    # Sheet names (max 31 chars for Excel)
+    display = get_custom_display_name(doc_type)
+    header_sheet_name = display[:31]
+    items_sheet_name = (
+        f"{display} Items"[:31] if item_fields is not None else None
+    )
+
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    wb = Workbook()
+    ws_headers = wb.active
+    ws_headers.title = header_sheet_name
+    ws_headers.append([label for _, label in header_fields])
+
+    ws_lines = None
+    if items_sheet_name is not None:
+        ws_lines = wb.create_sheet(items_sheet_name)
+        ws_lines.append(item_fields)
+
+    header_row_count = 0
+    line_row_count = 0
+
+    for record in records:
+        if not _get_custom_payload(record, doc_type):
+            continue
+        ws_headers.append(build_custom_header_row(record, doc_type))
+        header_row_count += 1
+        if ws_lines is not None:
+            for row in build_custom_item_rows(record, doc_type):
+                ws_lines.append(row)
+                line_row_count += 1
+
+    _style_header(ws_headers)
+    ws_headers.freeze_panes = "A2"
+    if ws_lines is not None:
+        _style_header(ws_lines)
+        ws_lines.freeze_panes = "A2"
+
+    # Date / amount columns from spec field types
+    date_fields = tuple(f.name for f in spec.fields if f.type == "date")
+    amount_fields = tuple(f.name for f in spec.fields if f.type == "decimal")
+
+    _apply_header_formats(
+        ws_headers, header_row_count,
+        header_fields, date_fields, amount_fields,
+    )
+
+    # Format numeric/date columns in items sheet
+    if ws_lines is not None and line_row_count > 0 and item_fields:
+        numeric_names = {"amount", "unit_price", "total", "hours", "quantity"}
+        date_names = {"date"}
+        for row_idx in range(2, line_row_count + 2):
+            for col_idx, fname in enumerate(item_fields, start=1):
+                cell = ws_lines.cell(row=row_idx, column=col_idx)
+                lower = fname.lower()
+                if lower in numeric_names:
+                    cell.number_format = FMT_NUMBER
+                elif lower in date_names:
+                    cell.number_format = FMT_DATE
 
     _auto_width(ws_headers)
     if ws_lines is not None:
