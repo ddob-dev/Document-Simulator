@@ -8,6 +8,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Union
+import re
 
 from loguru import logger
 from pydantic import ValidationError
@@ -148,6 +149,12 @@ _SYSTEM_PROMPT_PROFORMA_INVOICE = (
 # Backwards compat – default used by legacy callers
 _SYSTEM_PROMPT = _SYSTEM_PROMPT_INVOICE
 
+# v1.5: generic system prompt for custom types
+_SYSTEM_PROMPT_GENERIC = (
+    "You are a precise document data extraction assistant. "
+    "Always return ONLY a valid JSON object, without extra text."
+)
+
 # Default keep_alive extended to 30 minutes so the model stays
 # loaded throughout a batch run (feature A', v1.1).
 DEFAULT_KEEP_ALIVE = "30m"
@@ -224,28 +231,20 @@ def _call_llm(llm, system_prompt: str, user_prompt: str) -> str:
     return getattr(response, "content", None) or str(response)
 
 
-def _render_prompt(template: str, text: str) -> str:
-    """Substitute the text placeholder for any doc_type.
+# v1.5: match any {<word>_text} placeholder (built-in + custom)
+_TEXT_PLACEHOLDER_RE = re.compile(r"\{\w+_text\}")
 
-    Supports all per-type placeholders plus a generic ``{text}``:
-        {invoice_text}, {contract_text}, {quote_text},
-        {receipt_text}, {credit_note_text},
-        {purchase_order_text}, {delivery_note_text},
-        {proforma_invoice_text}, {text}
+
+def _render_prompt(template: str, text: str) -> str:
+    """Substitute any {<anything>_text} placeholder with the text.
+
+    Handles built-in placeholders ({invoice_text}, {contract_text}, ...)
+    AND custom type placeholders ({expense_report_text}, {time_sheet_text}, ...)
+    without needing to know them in advance.
     """
-    for placeholder in (
-        "{invoice_text}",
-        "{contract_text}",
-        "{quote_text}",
-        "{receipt_text}",
-        "{credit_note_text}",
-        "{purchase_order_text}",
-        "{delivery_note_text}",
-        "{proforma_invoice_text}",
-        "{text}",
-    ):
-        template = template.replace(placeholder, text)
-    return template
+    result = _TEXT_PLACEHOLDER_RE.sub(lambda _: text, template)
+    result = result.replace("{text}", text)  # generic fallback
+    return result
 
 
 # ---------------------------------------------------------------- LLM factory
@@ -328,6 +327,72 @@ def has_model(
     except Exception:
         return False
 
+# ---------------------------------------------------------------- v1.5 helpers
+
+
+def _resolve_model_class(doc_type: str):
+    """Resolve the Pydantic model class for a doc_type (built-in or custom)."""
+    if doc_type in _MODEL_BY_TYPE:
+        return _MODEL_BY_TYPE[doc_type]
+    try:
+        from invoicebot.models.registry import get_registry
+        spec = get_registry().get(doc_type)
+        if spec.model_class is None:
+            raise LLMExtractionError(f"doc_type {doc_type!r} has no model_class")
+        return spec.model_class
+    except KeyError as exc:
+        raise LLMExtractionError(
+            f"Unknown doc_type: {doc_type!r}. "
+            f"Known: {sorted(_MODEL_BY_TYPE.keys())}"
+        ) from exc
+
+
+def _resolve_prompt_paths(doc_type: str, prompt_path=None, fallback_prompt_path=None):
+    """Resolve prompt paths for built-in or custom doc_type."""
+    if prompt_path is not None and fallback_prompt_path is not None:
+        return prompt_path, fallback_prompt_path
+
+    # Built-in defaults
+    if doc_type in _MODEL_BY_TYPE:
+        if prompt_path is None:
+            prompt_path = Path(f"config/prompts/{doc_type}_v1.0.txt")
+        if fallback_prompt_path is None:
+            fallback_prompt_path = Path(f"config/prompts/{doc_type}_simple.txt")
+        return prompt_path, fallback_prompt_path
+
+    # Custom type: use registry
+    try:
+        from invoicebot.models.registry import get_registry
+        spec = get_registry().get(doc_type)
+        if prompt_path is None:
+            prompt_path = spec.prompt_path
+        if fallback_prompt_path is None:
+            fallback_prompt_path = spec.fallback_prompt_path
+    except Exception:
+        # Fallback
+        if prompt_path is None:
+            prompt_path = Path(f"config/prompts/{doc_type}_v1.0.txt")
+        if fallback_prompt_path is None:
+            fallback_prompt_path = Path(f"config/prompts/{doc_type}_simple.txt")
+    return prompt_path, fallback_prompt_path
+
+
+def _resolve_system_prompt(doc_type: str) -> str:
+    """Resolve system prompt for a doc_type (built-in or custom)."""
+    if doc_type in _SYSTEM_PROMPT_BY_TYPE:
+        return _SYSTEM_PROMPT_BY_TYPE[doc_type]
+    return _SYSTEM_PROMPT_GENERIC
+
+
+def _resolve_number_field(doc_type: str) -> str:
+    """Resolve the number field name for a doc_type."""
+    if doc_type in _NUMBER_FIELD_BY_TYPE:
+        return _NUMBER_FIELD_BY_TYPE[doc_type]
+    try:
+        from invoicebot.models.registry import get_registry
+        return get_registry().get(doc_type).number_field
+    except Exception:
+        return ""
 
 # ---------------------------------------------------------------- unified extraction
 
@@ -373,11 +438,11 @@ def extract_document(
         OllamaUnavailableError: if the Ollama endpoint is unreachable.
         LLMExtractionError: on any other failure.
     """
-    if doc_type not in _MODEL_BY_TYPE:
-        raise LLMExtractionError(
-            f"Unknown doc_type: {doc_type!r}. "
-            f"Valid: {sorted(_MODEL_BY_TYPE.keys())}"
-        )
+    #if doc_type not in _MODEL_BY_TYPE:
+    #    raise LLMExtractionError(
+    #        f"Unknown doc_type: {doc_type!r}. "
+    #        f"Valid: {sorted(_MODEL_BY_TYPE.keys())}"
+    #    )
 
     if ChatOllama is None:
         raise LLMExtractionError(
@@ -396,15 +461,13 @@ def extract_document(
                 f"Ollama not reachable at {base_url}. Start it with 'ollama serve'."
             )
 
-    # Resolve prompt paths (per doc_type if not explicitly provided)
-    if prompt_path is None:
-        prompt_path = Path(f"config/prompts/{doc_type}_v1.0.txt")
-    if fallback_prompt_path is None:
-        fallback_prompt_path = Path(f"config/prompts/{doc_type}_simple.txt")
-
-    model_class = _MODEL_BY_TYPE[doc_type]
-    system_prompt = _SYSTEM_PROMPT_BY_TYPE[doc_type]
-    number_field = _NUMBER_FIELD_BY_TYPE[doc_type]
+    # Resolve model, prompt paths, system prompt, number field via registry
+    model_class = _resolve_model_class(doc_type)
+    prompt_path, fallback_prompt_path = _resolve_prompt_paths(
+        doc_type, prompt_path, fallback_prompt_path,
+    )
+    system_prompt = _resolve_system_prompt(doc_type)
+    number_field = _resolve_number_field(doc_type)
 
     main_prompt = _load_prompt(prompt_path)
     fallback_prompt: str | None = None
