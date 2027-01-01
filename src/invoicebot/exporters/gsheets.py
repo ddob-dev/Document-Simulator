@@ -172,14 +172,8 @@ def export_to_gsheets(
 ) -> GSheetsResult:
     """Export records to Google Sheets worksheets matching the doc_type.
 
-    Receipt uses a single tab (no items); others use two tabs.
+    Supports built-in types (config-driven) and custom types (registry-driven).
     """
-    if doc_type not in _GSHEETS_CONFIG:
-        raise GSheetsError(
-            f"Invalid doc_type for gsheets: {doc_type!r}. "
-            f"Use one of: {_VALID_DOC_TYPES}."
-        )
-
     if gspread is None or GSCredentials is None:
         raise GSheetsError(
             "gspread / google-auth not installed. "
@@ -192,6 +186,7 @@ def export_to_gsheets(
             "Google Sheets not configured. Set `gsheets.spreadsheet_id` "
             "in config/config.yaml (see docs/SETUP_GOOGLE_SHEETS.md)."
         )
+
     creds_path = Path(gs_cfg.credentials_path)
     if not creds_path.exists():
         raise GSheetsError(
@@ -199,6 +194,32 @@ def export_to_gsheets(
             f"See docs/SETUP_GOOGLE_SHEETS.md."
         )
 
+    if doc_type in _GSHEETS_CONFIG:
+        return _export_builtin_gsheets(
+            records,
+            config,
+            doc_type,
+            dry_run,
+            append,
+        )
+
+    return _export_custom_gsheets(
+        records,
+        config,
+        doc_type,
+        dry_run,
+        append,
+    )
+
+
+def _export_builtin_gsheets(
+    records: Iterable[dict],
+    config,
+    doc_type: str,
+    dry_run: bool,
+    append: bool,
+) -> GSheetsResult:
+    """Export a built-in type (config-driven)."""
     cfg = _GSHEETS_CONFIG[doc_type]
     payload_key = cfg["payload_key"]
     header_builder = cfg["header_builder"]
@@ -307,3 +328,123 @@ def _freeze_first_row(ws) -> None:
         ws.freeze(rows=1)
     except Exception as exc:
         logger.debug("freeze header failed (non-fatal): {}", exc)
+
+
+
+# ---------------------------------------------------------------- custom types (v1.5)
+
+
+def _export_custom_gsheets(
+    records: Iterable[dict],
+    config,
+    *,
+    doc_type: str,
+    dry_run: bool = False,
+    append: bool = False,
+) -> GSheetsResult:
+    """Export a custom type (registry-driven)."""
+    from ._common import (
+        _get_custom_payload,
+        _get_custom_spec,
+        build_custom_header_row,
+        build_custom_item_rows,
+        get_custom_display_name,
+        get_custom_header_fields,
+        get_custom_item_fields,
+    )
+
+    if gspread is None or GSCredentials is None:
+        raise GSheetsError(
+            "gspread / google-auth not installed. "
+            "Run: pip install gspread google-auth"
+        )
+
+    spec = _get_custom_spec(doc_type)
+    header_fields = get_custom_header_fields(doc_type)
+    item_fields = get_custom_item_fields(doc_type)
+    header_labels = [label for _, label in header_fields]
+
+    gs_cfg = config.gsheets
+    if not gs_cfg.spreadsheet_id:
+        raise GSheetsError(
+            "Google Sheets not configured. Set `gsheets.spreadsheet_id` "
+            "in config/config.yaml (see docs/SETUP_GOOGLE_SHEETS.md)."
+        )
+    creds_path = Path(gs_cfg.credentials_path)
+    if not creds_path.exists():
+        raise GSheetsError(
+            f"Service account JSON not found: {creds_path}. "
+            f"See docs/SETUP_GOOGLE_SHEETS.md."
+        )
+
+    # Build rows
+    header_rows: list[list] = []
+    item_rows: list[list] = []
+
+    for record in records:
+        if not _get_custom_payload(record, doc_type):
+            continue
+        header_rows.append(
+            [to_gsheets_value(v) for v in build_custom_header_row(record, doc_type)]
+        )
+        if item_fields is not None:
+            for row in build_custom_item_rows(record, doc_type):
+                item_rows.append([to_gsheets_value(v) for v in row])
+
+    url = f"https://docs.google.com/spreadsheets/d/{gs_cfg.spreadsheet_id}"
+
+    if dry_run:
+        logger.info(
+            "GSheets dry run ({}): {} headers, {} items → {}",
+            doc_type, len(header_rows), len(item_rows), url,
+        )
+        return GSheetsResult(
+            invoices_written=len(header_rows),
+            lines_written=len(item_rows),
+            spreadsheet_url=url,
+        )
+
+    # Worksheet names
+    display = get_custom_display_name(doc_type)
+    header_ws_name = display[:100]  # GSheets limit
+    item_ws_name = (
+        f"{display} Items"[:100] if item_fields is not None else None
+    )
+
+    # Authenticate
+    try:
+        creds = GSCredentials.from_service_account_file(
+            str(creds_path), scopes=SCOPES,
+        )
+        client = gspread.authorize(creds)
+        sh = client.open_by_key(gs_cfg.spreadsheet_id)
+    except Exception as exc:
+        raise GSheetsError(
+            f"Cannot connect to Google Sheets: {exc}"
+        ) from exc
+
+    # Write
+    try:
+        header_ws = _get_or_create_worksheet(sh, header_ws_name)
+        _write_sheet(header_ws, header_labels, header_rows, append)
+        _freeze_first_row(header_ws)
+
+        if item_ws_name is not None and item_fields is not None:
+            item_ws = _get_or_create_worksheet(sh, item_ws_name)
+            _write_sheet(item_ws, item_fields, item_rows, append)
+            _freeze_first_row(item_ws)
+
+    except GSheetsError:
+        raise
+    except Exception as exc:
+        raise GSheetsError(f"Google Sheets export failed: {exc}") from exc
+
+    logger.info(
+        "GSheets exported ({}): {} headers, {} items → {}",
+        doc_type, len(header_rows), len(item_rows), url,
+    )
+    return GSheetsResult(
+        invoices_written=len(header_rows),
+        lines_written=len(item_rows),
+        spreadsheet_url=url,
+    )
