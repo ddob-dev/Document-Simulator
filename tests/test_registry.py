@@ -129,6 +129,9 @@ def test_register_custom_with_builtin_name_raises():
 def test_load_empty_folder_returns_zero(tmp_path: Path):
     r = DocumentTypeRegistry()
     r._ensure_loaded()
+    # v1.5: _ensure_loaded() now auto-loads reference YAMLs from config/custom_types/
+    for name in list(r.custom_types()):
+        r.unregister(name)
     n = r.load_custom_types(tmp_path)
     assert n == 0
     assert r.custom_types() == ()
@@ -164,6 +167,10 @@ def test_load_multiple_yamls(tmp_path: Path):
 
     r = DocumentTypeRegistry()
     r._ensure_loaded()
+    # v1.5: clear pre-loaded reference YAMLs before asserting
+    for name in list(r.custom_types()):
+        r.unregister(name)
+
     n = r.load_custom_types(tmp_path)
 
     assert n == 2
