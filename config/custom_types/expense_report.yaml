@@ -1,1 +1,78 @@
 
+# SmartDoc v1.5 – Reference custom type: Expense Report
+# Copy this file as a template for your own custom types.
+
+name: expense_report
+display_name: "Expense Report"
+description: "Employee expense reimbursement request"
+
+number_field: report_number
+number_prefix: "EXP-"
+number_format: "EXP-YYYY-NNNN"
+
+fields:
+  - name: report_number
+    type: str
+    required: true
+  - name: report_date
+    type: date
+    required: true
+  - name: employee_name
+    type: str
+    required: true
+  - name: employee_id
+    type: str
+    required: false
+  - name: department
+    type: str
+    required: false
+  - name: total_amount
+    type: decimal
+    required: true
+  - name: currency
+    type: str
+    required: false
+    default: "EUR"
+  - name: notes
+    type: str
+    required: false
+  - name: lines
+    type: list
+    item_fields: [description, date, category, amount]
+
+critical_fields:
+  - report_number
+  - report_date
+  - employee_name
+  - total_amount
+
+rules:
+  - type: line_sum
+    lines_field: lines
+    lines_amount_field: amount
+    target_field: total_amount
+  - type: non_negative
+    fields: [total_amount]
+  - type: value_in
+    field: currency
+    allowed: [EUR, USD, GBP]
+
+detection_signals:
+  - "\\bexpense report\\b"
+  - "\\breport number\\b"
+  - "\\bemployee\\b"
+  - "\\breimbursement\\b"
+  - "\\bcategory\\b"
+
+simulator:
+  line_count: [2, 6]
+  categories:
+    - "Travel"
+    - "Meals"
+    - "Accommodation"
+    - "Transport"
+    - "Office supplies"
+    - "Other"
+
+prompt_path: "config/prompts/custom/expense_report_v1.0.txt"
+fallback_prompt_path: "config/prompts/custom/expense_report_simple.txt"
