@@ -1,0 +1,69 @@
+# SmartDoc v1.5 – Reference custom type: Subscription
+# Copy this file as a template for your own custom types.
+
+name: subscription
+display_name: "Subscription"
+description: "Recurring service subscription agreement"
+
+number_field: subscription_id
+number_prefix: "SUB-"
+number_format: "SUB-YYYY-NNNN"
+
+fields:
+  - name: subscription_id
+    type: str
+    required: true
+  - name: customer_name
+    type: str
+    required: true
+  - name: plan_name
+    type: str
+    required: true
+  - name: monthly_amount
+    type: decimal
+    required: true
+  - name: currency
+    type: str
+    required: false
+    default: "EUR"
+  - name: start_date
+    type: date
+    required: true
+  - name: renewal_date
+    type: date
+    required: false
+  - name: renewal_terms
+    type: str
+    required: false
+  - name: billing_email
+    type: str
+    required: false
+
+critical_fields:
+  - subscription_id
+  - customer_name
+  - plan_name
+  - monthly_amount
+
+rules:
+  - type: non_negative
+    fields: [monthly_amount]
+  - type: value_in
+    field: currency
+    allowed: [EUR, USD, GBP]
+  - type: date_order
+    earlier: start_date
+    later: renewal_date
+
+detection_signals:
+  - "\\bsubscription\\b"
+  - "\\bSUB-\\d{4}-\\d{4}\\b"
+  - "\\bmonthly\\s+amount\\b"
+  - "\\bplan\\s+name\\b"
+  - "\\brenewal\\s+(date|terms)\\b"
+
+simulator:
+  line_count: [0, 0]
+
+prompt_path: "config/prompts/custom/subscription_v1.0.txt"
+fallback_prompt_path: "config/prompts/custom/subscription_simple.txt"

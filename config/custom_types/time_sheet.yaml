@@ -1,0 +1,71 @@
+# SmartDoc v1.5 – Reference custom type: Time Sheet
+# Copy this file as a template for your own custom types.
+
+name: time_sheet
+display_name: "Time Sheet"
+description: "Employee weekly or biweekly time tracking sheet"
+
+number_field: timesheet_number
+number_prefix: "TS-"
+number_format: "TS-YYYY-NNNN"
+
+fields:
+  - name: timesheet_number
+    type: str
+    required: true
+  - name: employee_name
+    type: str
+    required: true
+  - name: period_start
+    type: date
+    required: true
+  - name: period_end
+    type: date
+    required: true
+  - name: total_hours
+    type: decimal
+    required: true
+  - name: project_code
+    type: str
+    required: false
+  - name: approved_by
+    type: str
+    required: false
+  - name: lines
+    type: list
+    item_fields: [date, task, project, hours]
+
+critical_fields:
+  - timesheet_number
+  - employee_name
+  - period_start
+  - period_end
+  - total_hours
+
+rules:
+  - type: date_order
+    earlier: period_start
+    later: period_end
+  - type: date_gap_max
+    earlier: period_start
+    later: period_end
+    max_days: 31
+  - type: line_sum
+    lines_field: lines
+    lines_amount_field: hours
+    target_field: total_hours
+  - type: non_negative
+    fields: [total_hours]
+
+detection_signals:
+  - "\\btime\\s*sheet\\b"
+  - "\\bTS-\\d{4}-\\d{4}\\b"
+  - "\\bperiod\\s+start\\b"
+  - "\\bperiod\\s+end\\b"
+  - "\\btotal\\s+hours\\b"
+
+simulator:
+  line_count: [2, 5]
+
+prompt_path: "config/prompts/custom/time_sheet_v1.0.txt"
+fallback_prompt_path: "config/prompts/custom/time_sheet_simple.txt"
