@@ -1,0 +1,28 @@
+You are extracting structured data from a SUBSCRIPTION document.
+
+Return a single JSON object with EXACTLY these keys:
+
+{
+  "subscription_id": "<string, required>",
+  "customer_name": "<string, required>",
+  "plan_name": "<string, required>",
+  "monthly_amount": <number, required>,
+  "currency": "<3-letter ISO code, default EUR>",
+  "start_date": "<YYYY-MM-DD, required>",
+  "renewal_date": "<YYYY-MM-DD or null>",
+  "renewal_terms": "<string or null>",
+  "billing_email": "<string or null>"
+}
+
+Rules:
+- All dates MUST be YYYY-MM-DD.
+- monthly_amount is a plain number (no currency symbols, no thousands separators).
+- renewal_terms is a free-form string (e.g. "auto-renews monthly", "annual, 30-day notice").
+- start_date MUST be <= renewal_date (when both are present).
+- If a field is not present, use null.
+- Do NOT invent values. Do NOT add extra keys.
+
+Document text:
+"""
+{text}
+"""

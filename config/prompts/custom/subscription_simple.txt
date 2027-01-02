@@ -1,0 +1,8 @@
+Extract structured data from this SUBSCRIPTION document.
+Return JSON with keys: subscription_id, customer_name, plan_name, monthly_amount, currency, start_date, renewal_date, renewal_terms, billing_email.
+Dates as YYYY-MM-DD. Amounts as plain numbers. renewal_terms as a free-form string.
+
+Text:
+"""
+{text}
+"""

@@ -1,0 +1,34 @@
+You are extracting structured data from a TIME SHEET document.
+
+Return a single JSON object with EXACTLY these keys:
+
+{
+  "timesheet_number": "<string, required>",
+  "employee_name": "<string, required>",
+  "period_start": "<YYYY-MM-DD, required>",
+  "period_end": "<YYYY-MM-DD, required>",
+  "total_hours": <number, required>,
+  "project_code": "<string or null>",
+  "approved_by": "<string or null>",
+  "lines": [
+    {
+      "date": "<YYYY-MM-DD>",
+      "task": "<string>",
+      "project": "<string>",
+      "hours": <number>
+    }
+  ]
+}
+
+Rules:
+- All dates MUST be YYYY-MM-DD.
+- total_hours is the SUM of lines[].hours (if both are present).
+- period_start MUST be <= period_end.
+- Hours are plain numbers (e.g. 7.5, not "7h30").
+- If a field is not present in the document, use null (or omit optional keys).
+- Do NOT invent values. Do NOT add extra keys.
+
+Document text:
+"""
+{text}
+"""

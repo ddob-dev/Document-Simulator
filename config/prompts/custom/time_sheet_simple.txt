@@ -1,0 +1,8 @@
+Extract structured data from this TIME SHEET.
+Return JSON with keys: timesheet_number, employee_name, period_start, period_end, total_hours, project_code, approved_by, lines (array of {date, task, project, hours}).
+Dates as YYYY-MM-DD. Hours as plain numbers. total_hours = sum of lines[].hours.
+
+Text:
+"""
+{text}
+"""

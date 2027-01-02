@@ -1,1 +1,32 @@
+Extract expense report data from the text below and return ONLY a valid JSON object.
 
+RULES:
+1. Return JSON with the exact keys shown in the schema. No extra fields.
+2. If a field cannot be found, use null (never invent values).
+3. Convert dates to ISO format YYYY-MM-DD (e.g. "15. 3. 2025" → "2025-03-15").
+4. Convert amounts to decimal numbers with a dot (e.g. "1.234,56" → 1234.56).
+5. report_number is typically formatted like "EXP-YYYY-NNNN" – extract verbatim.
+6. total_amount must equal the sum of lines[].amount.
+
+SCHEMA:
+{
+  "report_number": "string",
+  "report_date": "YYYY-MM-DD",
+  "employee_name": "string",
+  "employee_id": "string or null",
+  "department": "string or null",
+  "total_amount": 0.00,
+  "currency": "EUR",
+  "notes": "string or null",
+  "lines": [
+    {"description": "string", "date": "YYYY-MM-DD or null",
+     "category": "string or null", "amount": 0.00}
+  ]
+}
+
+EXPENSE REPORT TEXT:
+---
+{expense_report_text}
+---
+
+Return ONLY a JSON object, without markdown tags. JSON:

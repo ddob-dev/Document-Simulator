@@ -1,0 +1,18 @@
+Extract expense report data from the text below. Return ONLY valid JSON.
+
+Fields: report_number (required), report_date (YYYY-MM-DD, required),
+employee_name (required), employee_id, department, total_amount (number,
+required), currency (default EUR), notes, lines (array of {description,
+date, category, amount}).
+
+Rules:
+- Missing → null (except required fields – must be present in text)
+- Dates: ISO YYYY-MM-DD.
+- Amounts: decimal with dot.
+
+TEXT:
+---
+{expense_report_text}
+---
+
+JSON:
