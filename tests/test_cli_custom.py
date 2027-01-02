@@ -70,6 +70,7 @@ def _register_custom(name: str, fields: list[dict], *,
         is_builtin=False,
         model_class=Model,
     )
+    registry.unregister(name)  # no-op if not present
     registry.register(spec)
     return spec
 
@@ -155,7 +156,9 @@ def test_types_builtin_only():
     assert "expense_report" not in result.output
 
 
-def test_types_no_custom_shows_none():
+def test_types_no_custom_shows_none(monkeypatch, tmp_path):
+    """When no custom types are loaded, `types` shows (none)."""
+    monkeypatch.chdir(tmp_path)  # tmp_path has no config/custom_types/
     result = runner.invoke(app, ["types"])
     assert result.exit_code == 0, result.output
     assert "(none)" in result.output
