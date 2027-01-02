@@ -106,6 +106,15 @@ class DocumentTypeRegistry:
         spec.is_builtin = True
         self._types[spec.name] = spec
 
+     # ---------------------------------------------------------- unregister
+    def unregister(self, name: str) -> None:
+        """Remove a document type from the registry.
+
+        No-op if not present. Intended for tests that want to
+        re-register a type with a different spec (e.g., a fixture spec).
+        """
+        self._types.pop(name, None) 
+
     # ---------------------------------------------------------- access
 
     def get(self, name: str) -> DocumentTypeSpec:
