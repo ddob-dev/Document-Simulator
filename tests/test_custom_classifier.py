@@ -74,6 +74,7 @@ def _register_custom(
         is_builtin=False,
         model_class=Model,
     )
+    registry.unregister(name)  # no-op if not present
     registry.register(spec)
 
 
